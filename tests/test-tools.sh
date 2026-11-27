@@ -78,13 +78,15 @@ node scripts/generate.js all \
   --output-dir "$TOOLS_TMPDIR/t27/output" >/dev/null 2>&1
 
 t27a_ok=true
-# CC explorer should have zero injected tools in its tools: frontmatter
+# CC explorer should carry only the mcp__ tools its template declares
 # (awk extracts only the frontmatter between the first two --- lines, so
 # prose mentions like mcp__state-manager__state_prime don't trip the count)
+cc_declared_count=$(awk '/^---$/{c++; next} c==1' templates/agents/explorer.template.md | grep -c 'mcp__' 2>/dev/null) || true
+cc_declared_count=${cc_declared_count:-0}
 cc_actual_count=$(awk '/^---$/{c++; next} c==1' "$TOOLS_TMPDIR/t27/output/claude/agents/explorer.md" | grep -c 'mcp__' 2>/dev/null) || true
 cc_actual_count=${cc_actual_count:-0}
-if [[ "$cc_actual_count" -ne 0 ]]; then
-  t27a_ok=false; echo "  CC explorer has unexpected tools (actual=$cc_actual_count)"
+if [[ "$cc_actual_count" -ne "$cc_declared_count" ]]; then
+  t27a_ok=false; echo "  CC explorer has unexpected tools (actual=$cc_actual_count, declared=$cc_declared_count)"
 fi
 [[ "$t27a_ok" == true ]] && pass "Empty tools config adds no tools (sub-case A)" \
   || fail "Empty tools config added unexpected tools (sub-case A)"
@@ -104,8 +106,8 @@ node scripts/generate.js all \
 t27b_ok=true
 cc_actual_count_b=$(awk '/^---$/{c++; next} c==1' "$TOOLS_TMPDIR/t27b/output/claude/agents/explorer.md" | grep -c 'mcp__' 2>/dev/null) || true
 cc_actual_count_b=${cc_actual_count_b:-0}
-if [[ "$cc_actual_count_b" -ne 0 ]]; then
-  t27b_ok=false; echo "  CC explorer has unexpected tools (actual=$cc_actual_count_b)"
+if [[ "$cc_actual_count_b" -ne "$cc_declared_count" ]]; then
+  t27b_ok=false; echo "  CC explorer has unexpected tools (actual=$cc_actual_count_b, declared=$cc_declared_count)"
 fi
 [[ "$t27b_ok" == true ]] && pass "Absent tools keys adds no tools (sub-case B)" \
   || fail "Absent tools keys added unexpected tools (sub-case B)"
