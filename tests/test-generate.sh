@@ -2073,6 +2073,32 @@ done
 [[ "$t103_ok" == true ]] && pass "Task doc: Conductor in auto mode, publish skill section, four seats name the doc" \
   || fail "Task doc wiring drifted (see above)"
 
+# Test 104: the judgment ledger reaches the coordinator seat, bounded: judgments/
+# is a Records bullet and never part of the spawn re-derivation, the closed
+# kind/steers lists and the optional label survive at the source, relayed
+# instructions are composed prose, and the always-loaded file stays within 1.5KB
+# of its size before the ledger (17943 bytes).
+t104_ok=true
+t104_gen="$SCRIPT_DIR/generated/claude/agents/coordinator.md"
+grep -q '^- judgments/:' "$t104_gen" \
+  || { t104_ok=false; echo "  Test 104: coordinator.md lacks the judgments/ Records bullet"; }
+t104_spawn=$(sed -n '/^## Spawn: re-derive/,/^2\. /p' "$t104_gen")
+[[ -n "$t104_spawn" ]] && ! grep -qF 'judgments/' <<<"$t104_spawn" \
+  || { t104_ok=false; echo "  Test 104: judgments/ missing, or leaked into the spawn re-derivation"; }
+for t104_tok in 'preference|boundary|style|process' 'phrasing|ranking|action' 'provisional|standing|superseded|retired' '"label":"…"'; do
+  grep -qF "$t104_tok" "$t104_gen" \
+    || { t104_ok=false; echo "  Test 104: coordinator.md lost the ledger token $t104_tok"; }
+done
+grep -qF "shorthand is never passed" "$t104_gen" \
+  || { t104_ok=false; echo "  Test 104: coordinator.md lost the composed-send relay rule"; }
+grep -qF 'The owner answered:' "$t104_gen" \
+  && { t104_ok=false; echo "  Test 104: coordinator.md still relays the raw quote template"; }
+t104_size=$(wc -c < "$t104_gen")
+(( t104_size <= 17943 + 1536 )) \
+  || { t104_ok=false; echo "  Test 104: coordinator.md is $t104_size bytes, budget 19479"; }
+[[ "$t104_ok" == true ]] && pass "Judgment ledger: Records bullet, spawn exclusion, closed lists, composed relay, size budget" \
+  || fail "Judgment ledger wiring drifted (see above)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then

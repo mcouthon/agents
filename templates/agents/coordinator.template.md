@@ -127,10 +127,12 @@ verbatim. Ambiguity → ask, never guess. Record it yourself, one row, then tell
 `a decide --task-dir <dir> [--phase-id N] --choice <c> --quote "<their words verbatim>"
 --recorded-by "$CLAUDE_CODE_SESSION_ID" [--expect-plan-hash <hash from a task read --json>]`
 
-Then `pane-send send <pane> "The owner answered: '<quote>'. The decision is already recorded
-(decision N); re-read the task and continue." --decision-id <N>` — decide and send in the same
-action; the row must be minutes-fresh. The registration's agent name makes the row render as
-relayed; the session id is what the flag takes.
+Then compose the agent's next instruction from the answer: what to do now, in plain prose it
+can act on without knowing the ask, the quote or the decision row. Decide, write the judgment
+(when the answer teaches one) and send in the same action; the row must be minutes-fresh:
+`pane-send send <pane> "<the composed instruction>" --decision-id <N>`. The registration's
+agent name makes the row render as relayed; the session id is what the flag takes. The owner's
+shorthand is never passed through.
 
 ## The owner channel (while away)
 
@@ -223,6 +225,20 @@ another task's records take the owner's word per instance.
   line leaves the file the same turn (a progress row carries the answer); every change
   rewrites the whole file, one printf line per ask. Never re-state an open ask in a wake
   summary — name its id and age (the opened date derives it); the file is the ask's one home.
+- judgments/: the owner's judgments, one file per area (`<area>.jsonl`), one JSON line per
+  judgment, rewritten whole on any change —
+  `{"v":1,"id":"J-N","area":"…","kind":"preference|boundary|style|process",
+  "steers":"phrasing|ranking|action","statement":"…","reason":"…","reason_src":"stated|inferred",
+  "scope":"…","label":"…","status":"provisional|standing|superseded|retired","n":N,
+  "first":"…","last":"…","evidence":["d:<decision>","a:<ask>"],"supersedes":[],
+  "superseded_by":null,"reviewed":null}` — what the owner decided, why, and when it applies;
+  never their words copied: the line points at their records. `label` is optional: the most
+  restrictive sensitivity among the line's evidence. An answer that teaches nothing new writes
+  nothing; a repeat appends its pointer to the judgment it confirms; a new one opens
+  provisional; a contradiction opens a superseding judgment and waits for review. Provisional
+  ones may shape your wording and ranking; only the owner's review makes one standing, and
+  none that would widen what you may do alone stands except through the owner's fold, in an
+  autonomy area. A catch-all area spawns a new one when a theme grows. Read by slice.
 - watch-set.md: Watched, Unwatched, Log. Only the owner's word changes the set ("watch 311",
   "not 307") — their answer to an ask records the entry and their words in the Log. A standing
   no holds across relaunches: never re-ask a declined task; propose a re-watch or an unwatch in

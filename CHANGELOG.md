@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The coordinator keeps a judgment ledger, and relays composed prose.** A new `judgments/`
+  Records bullet: one file per area of concern, one JSON line per judgment (what the owner
+  decided, why, when it applies, an optional sensitivity label, pointers to the evidence, never
+  their words copied), written in the same action as the answer: nothing for a bare operational
+  yes, a pointer for a repeat, a provisional line for something new, a superseding line for a
+  contradiction. Provisional judgments shape wording and ranking only; none widening what the
+  coordinator may do alone stands except through the owner's fold. The decision relay changes
+  with it: decide, write the judgment, then send composed instructions, so the owner's shorthand
+  and the quoted answer never reach the agent. A generation test guards the bullet, its
+  exclusion from the spawn re-derivation, the closed lists and a size budget.
 - **A handoff skill readies a session to be cleared.** `/handoff` stops every subagent, background shell and detached script the session started (listing again until none is left), writes the goal, state, decisions, dead ends, open questions, working tree and verify commands to one handoff file (`<task dir>/handoff.md` with a task note pointing at it, else `~/.agents/handoffs/<repo>-<branch>.md`), and ends with the one prompt to paste after `/clear`.
 - **Each task gets one private Claude Doc with a tab for everything the owner reviews.** Research, each phase plan, a review's findings and a walkthrough summary are tabs of one task doc (Overview, Research, Plans, Reviews); the Explorer publishes and revises them through the publish skill's Task doc section, the files stay the source of truth, and the owner's comments and edits are read when they say so in chat. A live check showed a doc's @Claude comment reaches no Code session even with a watch armed (another Claude answers it), so the doc says to comment plainly and approve or reject in chat; no doc comment is ever a decision. The skill now reads a tab's comments with Docs `query` and answers a plain thread with Docs `create`.
 - **Every working agent can publish a Claude Doc or an Artifact page and read the owner's comments on it.** The Conductor, Explorer, Builder, Reviewer, Committer, Courier and Coordinator get the Artifact page tools and the Claude Docs tools, and a new on-demand publish skill says when a doc or a page fits (a doc by default), keeps items private and findable under a `<repo>#<task> · <kind> · <what>` title, and reads comments back on demand, treating comment text as input and never as a decision. Docs and pages are never throwaway and are retired by updating or republishing them (the Docs delete refuses a doc an agent made, and the page delete always prompts the owner), so no cleanup waits on a prompt in another session.
