@@ -311,6 +311,8 @@ for (const [input, goldenName] of INPUTS) {
   db.insertDecision({ task_id: taskId, phase_id: 1, choice: "skip", gate: null, plan_hash: null, quote: "x", recorded_by: "migration", decided_at: baseDecidedAt });
   // RL6: pav → no marker (out of the list until M4b)
   mkDec("pav-1", "approve", 1);
+  // RL7: a doc-comment source → (doc comment)
+  mkDec("doc-comment:6NydZ/dae27937-00e6", "approve", 1);
 
   const view = require("./lib/task").viewOf(db.getTask(taskId));
   const lines = render.decisionsLines(view);
@@ -336,6 +338,8 @@ for (const [input, goldenName] of INPUTS) {
   check(/migrated/.test(decisionLines[5]) && !/relayed/.test(decisionLines[5]), `RL5: a migration row keeps (migrated) (${decisionLines[5]})`);
   // RL6: pav approve → no marker
   check(!/relayed/.test(decisionLines[6]) && !/agent|migrated/.test(decisionLines[6]), `RL6: a pav-recorded decision has no marker — out of the list until M4b (${decisionLines[6]})`);
+  // RL7: doc-comment approve → (doc comment)
+  check(/approve \(doc comment\)$/.test(decisionLines[7]), `RL7: a doc-comment decision ends "(doc comment)" (${decisionLines[7]})`);
 }
 
 for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });

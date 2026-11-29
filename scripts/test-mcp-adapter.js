@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 "use strict";
-// The state server's engine tools and its two code-index tools, driven over JSON-RPC against the checkout's server file.
+// The state server's engine tools, `wait` and its two code-index tools, driven over JSON-RPC against the checkout's server file.
 // Half one runs the server over a stub engine to pin argument handling, argv and exit mapping; half two
 // runs a scripted Conductor against the real engine, making tool calls only.
 // Isolation: nothing here may touch the real HOME, config, git config or sessions.
@@ -53,6 +53,7 @@ const parse = (text) => { try { return JSON.parse(text); } catch { return null; 
 
 const STATE_TOOLS = ["add_phases", "check_phase", "decide", "land", "note", "prime", "task_read"];
 const CODE_INDEX_TOOLS = ["code_index_build", "code_index_status"];
+const IN_PROCESS_TOOLS = [...CODE_INDEX_TOOLS, "wait"];
 
 // ---------------------------------------------------------------- a JSON-RPC client over the server's stdio
 
@@ -158,8 +159,8 @@ async function stubHalf() {
   await server.init();
 
   const listed = await server.tools();
-  check(JSON.stringify(listed) === JSON.stringify([...STATE_TOOLS, ...CODE_INDEX_TOOLS].sort()),
-    `AL1: tools/list names the engine tools and the two code-index tools, nothing else (${listed.join(" ")})`);
+  check(JSON.stringify(listed) === JSON.stringify([...STATE_TOOLS, ...IN_PROCESS_TOOLS].sort()),
+    `AL1: tools/list names the engine tools, wait and the two code-index tools, nothing else (${listed.join(" ")})`);
   const serverSrc = fs.readFileSync(SERVER, "utf8");
   check(!/legacy/.test(serverSrc) && !fs.readdirSync(__dirname).some((n) => /^state-server-.+\.js$/.test(n)), "AS1: no second server module exists and nothing loads one");
   const lib = [...serverSrc.matchAll(/require\(["'](\.\/lib\/[^"']+)["']\)/g)].map((m) => m[1]).sort();
@@ -180,6 +181,7 @@ async function stubHalf() {
     ["decide", { task: "/tmp/t/task", phase: 3, choice: "answer", quote: 'yes, "go"\n— P' }],
     ["decide", { task: "/tmp/t/task", choice: "waived", gate: "task-plan", quote: "cheap to revert" }],
     ["decide", { task: "/tmp/t/task", choice: "answer", gate: "finalize", quote: "yes, close it" }],
+    ["decide", { task: "/tmp/t/task", phase: 3, choice: "approve", quote: "lgtm", source: "doc-comment:6NydZ/dae27937-00e6" }],
     ["note", { task: "/tmp/t/task", phase: 4, text: "a note" }],
     ["note", { task: "/tmp/t/task", text: "a task-level note" }],
     ["land", { task: "/tmp/t/task", check: ["zsh scripts/check.sh", "npm test"], policy: "pr" }],
@@ -194,6 +196,7 @@ async function stubHalf() {
     ["decide", "--task-dir=/tmp/t/task", "--phase-id=3", "--choice=answer", '--quote=yes, "go"\n— P', "--json"],
     ["decide", "--task-dir=/tmp/t/task", "--choice=waived", "--gate=task-plan", "--quote=cheap to revert", "--json"],
     ["decide", "--task-dir=/tmp/t/task", "--choice=answer", "--gate=finalize", "--quote=yes, close it", "--json"],
+    ["decide", "--task-dir=/tmp/t/task", "--phase-id=3", "--choice=approve", "--quote=lgtm", "--recorded-by=doc-comment:6NydZ/dae27937-00e6", "--json"],
     ["task", "note", "--task-dir=/tmp/t/task", "--phase-id=4", "--text=a note", "--json"],
     ["task", "note", "--task-dir=/tmp/t/task", "--text=a task-level note", "--json"],
     ["land", "--task-dir=/tmp/t/task", "--check=zsh scripts/check.sh", "--check=npm test", "--policy=pr", "--json"],
@@ -234,6 +237,8 @@ async function stubHalf() {
     ["decide waived finalize with phase", "decide", { task: "/tmp/t/task", phase: 3, choice: "waived", gate: "finalize", quote: "x" }],
     ["decide answer with gate phase-plan", "decide", { task: "/tmp/t/task", phase: 3, choice: "answer", gate: "phase-plan", quote: "x" }],
     ["decide answer task-plan with phase", "decide", { task: "/tmp/t/task", phase: 3, choice: "answer", gate: "task-plan", quote: "x" }],
+    ["decide source pav", "decide", { ...VALID.decide, source: "pav" }],
+    ["decide source with a space", "decide", { ...VALID.decide, source: "doc-comment:a b/c" }],
     ["decide waived with an unknown gate", "decide", { task: "/tmp/t/task", choice: "waived", gate: "ship", quote: "x" }],
   ];
   for (const [label, name, args] of rows) {

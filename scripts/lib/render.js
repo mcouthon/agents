@@ -94,6 +94,7 @@ function phasesLines(view, taskDir) {
 // their own decides as relays; "pav" joins only once M4b defines how PAV's own
 // Approve identifies itself through --recorded-by.
 const RELAYER_AGENTS = ["coordinator"];
+const DOC_COMMENT_SOURCE = "doc-comment:";
 
 function isRelayer(recordedBy) {
   if (!recordedBy || recordedBy === "migration") return false;
@@ -112,6 +113,7 @@ function decisionsLines(view) {
     if (d.choice === "waived") head += " (agent)";
     else if (d.recorded_by === "migration") head += " (migrated)";
     else if (isRelayer(d.recorded_by)) head += " (relayed)";
+    else if (String(d.recorded_by).startsWith(DOC_COMMENT_SOURCE)) head += " (doc comment)";
     lines.push(head);
     for (const q of String(d.quote ?? "").split("\n")) lines.push(`  > ${neutral(q)}`);
   }
@@ -282,5 +284,5 @@ module.exports = {
   neutral, utcDate, utcStamp,
   phasesLines, decisionsLines, notesLines,
   fencedLines, renderTaskMdText, renderTaskMd,
-  RELAYER_AGENTS,
+  RELAYER_AGENTS, DOC_COMMENT_SOURCE,
 };

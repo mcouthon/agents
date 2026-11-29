@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AGENTS State Server -- the Conductor's engine tools, plus the two code-index tools.
+// AGENTS State Server -- the Conductor's engine tools, plus the two code-index tools and `wait`.
 //
 // Each engine tool runs one `a` command: it spawns ~/.agents/bin/node on
 // ~/.agents/bin/current/scripts/bin/a per call, so the engine a call runs is the one `current` names
@@ -144,20 +144,22 @@ const TOOLS = [
   },
   {
     name: "decide",
-    description: "Record the owner's answer on a phase (or the task), or the agent's waiver with its gate: runs `a decide`. `quote` is the words exactly as typed, or the waiver's reason.",
+    description: "Record the owner's answer on a phase (or the task), or the agent's waiver with its gate: runs `a decide`. `quote` is the words exactly as typed, or the waiver's reason; `source` names the doc comment the words came from.",
     shape: {
       task, phase: phase.describe("Phase id (omitted for task-level answers and task-gate waivers)"),
       choice: z.enum(["approve", "accept", "reject", "answer", "skip", "land_anyway", "waived"]).describe("The choice the words name"),
       gate: z.enum(["task-plan", "phase-plan", "phase-build", "finalize", "land"]).optional().describe("Required on waived; on answer only task-plan or finalize"),
       quote: nonEmpty("The owner's words, exactly as typed; for waived, the agent's reason"),
+      source: z.string().regex(/^doc-comment:[A-Za-z0-9-]+\/[A-Za-z0-9-]+$/).optional().describe("doc-comment:<doc id>/<comment id>, when the words are the body of an owner's comment in the task doc"),
     },
     seconds: 60,
-    argv: ({ task: t, phase: p, choice, gate, quote }) => [
+    argv: ({ task: t, phase: p, choice, gate, quote, source }) => [
       "decide", `--task-dir=${t}`,
       ...(p !== undefined && p !== null ? [`--phase-id=${p}`] : []),
       `--choice=${choice}`,
       ...(gate ? [`--gate=${gate}`] : []),
       `--quote=${quote}`,
+      ...(source ? [`--recorded-by=${source}`] : []),
     ],
     label: "decide",
     refine: decideRefine,
@@ -225,6 +227,17 @@ server.registerTool("code_index_status", {
   const { status, reason } = codeIndex.computeCodeIndexStatus(projectDir, config);
   const text = warning ? `${warning}\n${status}: ${reason}` : `${status}: ${reason}`;
   return { content: [{ type: "text", text }] };
+});
+
+server.registerTool("wait", {
+  description: "Sleep up to 60 s, then return. A REPL script awaits it between checks: time inside a tool call does not count against a script's run time.",
+  inputSchema: {
+    seconds: z.number().int().min(1).max(60).describe("Seconds to sleep"),
+  },
+  annotations: { readOnlyHint: true },
+}, async ({ seconds }) => {
+  await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+  return { content: [{ type: "text", text: `waited ${seconds}s` }] };
 });
 
 server.registerTool("code_index_build", {
