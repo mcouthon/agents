@@ -1096,13 +1096,35 @@ async function AW14g() {
     `AW14g: an unreadable transcript warns one line, both homes keep their beats, exit 0 (${JSON.stringify([r.status, warned, beat1, beat2])})`);
 }
 
+// AW15: a coordinator parked on a background Lookout hears — its main
+// transcript is a day old but a subagent transcript under it ran just now, so
+// the watched pending relays nothing and nothing launches.
+async function AW15() {
+  const w = fixtureWorld("aw15");
+  const main = plantTranscript(dayOldRows());
+  const subagents = path.join(main.replace(/\.jsonl$/, ""), "subagents");
+  fs.mkdirSync(subagents, { recursive: true });
+  fs.writeFileSync(path.join(subagents, "agent-x.jsonl"), idleRows(Date.now()).map((r) => JSON.stringify(r)).join("\n") + "\n");
+  const coord = plant("coordinator", { task: w.home, transcript: main });
+  const watched = plant("conductor", { task: w.alpha });
+  setLive([coord.name, watched.name]);
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  pending(watched.dir, "a pending the Lookout hears");
+  awayOn(w.home);
+  cfgRelay();
+  tick();
+  check(relayMessages().length === 0, `AW15: a Lookout that ran just now keeps the seat hearing (${relayMessages().length} relays)`);
+  check(launchCalls.length === 0, "AW15: no launch while a subagent hears");
+  check(stateOf(w.home).deaf === null, "AW15: deaf stays null");
+}
+
 const SCENARIOS = [
   ["AW1", AW1], ["AW2", AW2], ["AW3", AW3], ["AW4", AW4], ["AW5", AW5],
   ["AW6", AW6], ["AW7", AW7], ["AW8", AW8], ["AW9", AW9], ["AW10", AW10], ["AW11", AW11],
   ["AW12", AW12], ["AW13a", AW13a], ["AW13b", AW13b], ["AW13c", AW13c], ["AW13d", AW13d],
   ["AW13e", AW13e], ["AW13f", AW13f], ["AW13g", AW13g],
   ["AW14a", AW14a], ["AW14b", AW14b], ["AW14c", AW14c], ["AW14d", AW14d],
-  ["AW14e", AW14e], ["AW14f", AW14f], ["AW14g", AW14g],
+  ["AW14e", AW14e], ["AW14f", AW14f], ["AW14g", AW14g], ["AW15", AW15],
 ];
 
 async function scenarios() {

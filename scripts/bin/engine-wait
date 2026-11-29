@@ -8,8 +8,8 @@
 // poll; there is no wake timeout — the poll dies with its parent chain: a poll
 // serves the seat that armed it, and an orphaned poll serves nobody.
 //
-// The wake lines carry ids and kinds only, never message text — the coordinator
-// reads the content itself after waking. Fixed shape (a script cannot
+// The wake lines carry ids and kinds only, never message text — whoever armed
+// the poll reads the content itself after waking. Fixed shape (a script cannot
 // hallucinate):
 //   wake=decide decision_id=<n> task=<dir>        a decide row on a watched task
 //   wake=check_run event_id=<n> task=<dir>        a check_run row on a watched task
@@ -40,6 +40,15 @@
 // poll's pid that group-kills the child and unlinks the file when the poll
 // dies by any signal, SIGKILL included. An empty-exiting child is the
 // long-poll timeout's normal shape: it re-arms, at most once per second.
+//
+// Keeping its place between arms (--state): a poll baselines at its own start,
+// so a change between one poll's exit and the next arm would never wake. With
+// --state <file> an arm baselines from the file when it exists (the event
+// cursor plus the roster fields the diff reads) and every exit writes what the
+// poll last saw, atomically — the next arm reports every change since, exactly
+// once. --for <secs> ends a quiet poll cleanly (exit 0, no wake lines) once the
+// bound passes, so a call fits under a tool's own time cap; what the bound cut
+// short rides the state file into the next arm.
 
 const fs = require("fs");
 const path = require("path");
@@ -62,12 +71,14 @@ function usage() {
   return [
     "engine-wait — the coordinator's poll: wake once on the first change that concerns a watched task",
     "",
-    "Usage: engine-wait <home-dir> [--interval <secs>] [--external]",
+    "Usage: engine-wait <home-dir> [--interval <secs>] [--external] [--state <file>] [--for <secs>]",
     "",
     "  <home-dir>   the coordinator's home task dir (its watch-set.md, excluded from wakes)",
     "  --interval    seconds between polls (default 5)",
     "  --external    also arm the external wake source (engine_wait.external_wake in the private config)",
-    "Exit: 0 woken (wake=… lines on stdout); 2 refused (no db, bad home dir); 3 self-reaped (the parent chain is gone).",
+    "  --state       baseline from this file when it exists and write it on every exit: no change between two arms is lost",
+    "  --for         exit 0 with no wake lines once this many seconds pass with nothing to report",
+    "Exit: 0 woken (wake=… lines on stdout) or bound reached (no lines); 2 refused (no db, bad home dir); 3 self-reaped (the parent chain is gone).",
   ].join("\n");
 }
 
@@ -107,7 +118,7 @@ const maxEventIdReadonly = () => withReadonly((conn) => {
   return row && row.n !== null ? Number(row.n) : 0;
 });
 
-const eventsSince = (id) => withReadonly((conn) => conn.all("SELECT * FROM events WHERE id > ? ORDER BY id", id));
+const eventsSince = (id, upTo) => withReadonly((conn) => conn.all("SELECT * FROM events WHERE id > ? AND id <= ? ORDER BY id", id, upTo));
 
 /**
  * The watch set: `{ watched, unwatched }` sets of resolved dirs. Under the
@@ -141,10 +152,10 @@ function classifyDir(dir, homeDir, set) {
 }
 
 /** Wake rows for the new event rows: the fact kinds on watched tasks, never the home task or the own session. */
-function eventWakes(sinceId, { own, homeDir, set }) {
+function eventWakes(sinceId, upToId, { own, homeDir, set }) {
   const db = require("../lib/db");
   const wakes = [];
-  for (const row of eventsSince(sinceId)) {
+  for (const row of eventsSince(sinceId, upToId)) {
     if (!WAKE_EVENT_KINDS.has(row.kind)) continue;
     if (own && row.session_id === own) continue;
     if (row.task_id === null || row.task_id === undefined) continue;
@@ -213,6 +224,43 @@ function diffWakes(prev, next, { own, homeDir, set }) {
     }
   }
   return wakes;
+}
+
+/** The slice of a roster snapshot the diff reads — all a state file carries. */
+function slimSnapshot(snapshot) {
+  return {
+    sessions: (snapshot.sessions || []).map((s) => ({
+      session_id: s.session_id,
+      session_state: s.session_state,
+      task_dir: s.task_dir,
+      parent_session_id: s.parent_session_id,
+      origin: s.origin,
+    })),
+    tasks: (snapshot.tasks || []).map((t) => ({
+      dir: t.dir,
+      advice: { move: t.advice && t.advice.move, question: t.advice && t.advice.question },
+    })),
+  };
+}
+
+/** The saved baseline, or null when the file is missing or unreadable (a fresh start). */
+function readState(file) {
+  let saved;
+  try { saved = JSON.parse(fs.readFileSync(file, "utf8")); } catch (err) {
+    if (err.code !== "ENOENT") warn(`state file ${file} unreadable (${err.message}); starting fresh`);
+    return null;
+  }
+  if (!saved || typeof saved.lastSeenId !== "number" || !saved.snapshot) {
+    warn(`state file ${file} has no baseline; starting fresh`);
+    return null;
+  }
+  return saved;
+}
+
+function writeState(file, lastSeenId, snapshot) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ lastSeenId, snapshot: slimSnapshot(snapshot) }));
+  fs.renameSync(tmp, file);
 }
 
 /** The printed wake lines: today's sort, one ask per task however many sessions. */
@@ -337,7 +385,7 @@ function armExternal(homeDir, command) {
 }
 
 function parseArgs(argv) {
-  const out = { homeDir: null, intervalSecs: POLL_INTERVAL_SECS, external: false };
+  const out = { homeDir: null, intervalSecs: POLL_INTERVAL_SECS, external: false, stateFile: null, forSecs: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--help") { process.stdout.write(usage() + "\n"); process.exit(0); }
@@ -348,6 +396,15 @@ function parseArgs(argv) {
       out.intervalSecs = secs;
     } else if (arg === "--external") {
       out.external = true;
+    } else if (arg === "--state") {
+      const value = argv[++i];
+      if (!value || value.startsWith("--")) refuse("--state needs a file path");
+      out.stateFile = path.resolve(value);
+    } else if (arg === "--for") {
+      const value = argv[++i];
+      const secs = Number(value);
+      if (!(secs > 0)) refuse(`--for needs a positive number of seconds (got ${JSON.stringify(value)})`);
+      out.forSecs = secs;
     } else if (!arg.startsWith("--") && out.homeDir === null) {
       out.homeDir = arg;
     } else {
@@ -358,7 +415,7 @@ function parseArgs(argv) {
 }
 
 function main(argv) {
-  const { homeDir, intervalSecs, external } = parseArgs(argv);
+  const { homeDir, intervalSecs, external, stateFile, forSecs } = parseArgs(argv);
   if (!homeDir) refuse(`exactly one home dir; usage:\n${usage()}`);
   const home = path.resolve(homeDir);
   if (!fs.existsSync(home)) refuse(`no such directory: ${home}`);
@@ -378,9 +435,13 @@ function main(argv) {
   if (!own) warn("no own session id (CLAUDE_CODE_SESSION_ID unset): no self-exclusion — a manual run");
 
   const roster = require("../lib/roster");
-  let lastSeenId = maxEventIdReadonly();
-  let snapshot = roster.build({ all: true });
-  let lastSnapshotAt = Date.now();
+  // A saved baseline stands in for "now"; its snapshot is due for a refresh on
+  // the first tick, so a session change between arms wakes at once.
+  const saved = stateFile ? readState(stateFile) : null;
+  let lastSeenId = saved ? Math.min(saved.lastSeenId, maxEventIdReadonly()) : maxEventIdReadonly();
+  let snapshot = saved ? saved.snapshot : roster.build({ all: true });
+  let lastSnapshotAt = saved ? 0 : Date.now();
+  const deadline = forSecs ? Date.now() + forSecs * 1000 : Infinity;
   const snapshotEveryMs = SNAPSHOT_INTERVAL_SECS * 1000;
 
   // The external source is read only under its flag: unconfigured means a
@@ -395,6 +456,13 @@ function main(argv) {
     else warn(`external source asked for; none configured in ${agentsConfigPath()}`);
   }
 
+  // Every exit but the self-reap leaves the state file at what this poll last saw.
+  const leave = (id, seen) => {
+    if (ext) ext.sweep();
+    if (stateFile) writeState(stateFile, id, seen);
+    process.exit(0);
+  };
+
   for (;;) {
     execFileSync("/bin/sleep", [String(intervalSecs)]);
     // Cheapest read first: a dead parent chain leaves nobody to wake.
@@ -403,6 +471,7 @@ function main(argv) {
       if (ext) ext.sweep();
       process.exit(3);
     }
+    if (Date.now() >= deadline) leave(lastSeenId, snapshot);
     if (ext) {
       const payload = ext.tick();
       if (payload !== null) {
@@ -412,11 +481,10 @@ function main(argv) {
         const id = maxEventIdReadonly();
         const next = roster.build({ all: true });
         const wakes = [];
-        if (id !== lastSeenId) wakes.push(...eventWakes(lastSeenId, { own, homeDir: home, set }));
+        if (id !== lastSeenId) wakes.push(...eventWakes(lastSeenId, id, { own, homeDir: home, set }));
         wakes.push(...diffWakes(snapshot, next, { own, homeDir: home, set }));
         process.stdout.write([`wake=external ${payload}`, ...wakeLines(wakes)].join("\n") + "\n");
-        ext.sweep();
-        process.exit(0);
+        leave(id, next);
       }
     }
     const set = readWatchSet(home);
@@ -424,13 +492,12 @@ function main(argv) {
     if (id === lastSeenId && Date.now() - lastSnapshotAt < snapshotEveryMs) continue;
     const next = roster.build({ all: true });
     const wakes = [];
-    if (id !== lastSeenId) wakes.push(...eventWakes(lastSeenId, { own, homeDir: home, set }));
+    if (id !== lastSeenId) wakes.push(...eventWakes(lastSeenId, id, { own, homeDir: home, set }));
     wakes.push(...diffWakes(snapshot, next, { own, homeDir: home, set }));
     const lines = wakeLines(wakes);
     if (lines.length > 0) {
       process.stdout.write(lines.join("\n") + "\n");
-      if (ext) ext.sweep();
-      process.exit(0);
+      leave(id, next);
     }
     lastSeenId = id;
     snapshot = next;

@@ -1191,9 +1191,9 @@ const RESTART_POLL_STEP_SECS = "0.25";
 const FLUSH_TEXT = "A renewal is replacing this seat: write your working context and hand-off to your task's records now, then end your turn.";
 
 // The initiation kick's one line: the fresh seat's first move, leaning on the
-// coordinator template's own Spawn section ("Re-derive, then arm") rather
+// coordinator template's own Spawn section ("Re-derive, then look out") rather
 // than teaching anything new — one pane-send chunk, never slash-leading.
-const KICK_TEXT = "Take up your post: re-derive your world from the roster and your records, arm your poll, and end your turn on the one thing waiting on the owner.";
+const KICK_TEXT = "Take up your post: re-derive your world from the roster and your records, start your Lookout, and end your turn on the one thing waiting on the owner.";
 
 /**
  * Kick a freshly launched Coordinator seat into its first move, so a renewed

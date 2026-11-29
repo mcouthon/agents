@@ -228,7 +228,7 @@ function watchSet(homeDir, { watched = [], unwatched = [] } = {}) {
 // arms the flag with a per-spawn config carrying that wake command ("" = the
 // unconfigured-flagged shape); `configuredWake` writes the same per-spawn
 // config but no flag — the config-without-the-flag scenarios.
-function spawnWait(homeDir, { interval = "0.2", snapshot, own = "cccc0001-0000-4000-8000-000000000001", db, external, configuredWake } = {}) {
+function spawnWait(homeDir, { interval = "0.2", snapshot, own = "cccc0001-0000-4000-8000-000000000001", db, external, configuredWake, state, forSecs } = {}) {
   const env = { ...process.env };
   if (own) env.CLAUDE_CODE_SESSION_ID = own; else delete env.CLAUDE_CODE_SESSION_ID;
   if (snapshot) env.ENGINE_WAIT_SNAPSHOT_INTERVAL_SECS = snapshot; else delete env.ENGINE_WAIT_SNAPSHOT_INTERVAL_SECS;
@@ -241,6 +241,8 @@ function spawnWait(homeDir, { interval = "0.2", snapshot, own = "cccc0001-0000-4
   }
   const args = [ENGINE_WAIT, path.resolve(homeDir), "--interval", interval];
   if (external !== undefined) args.push("--external");
+  if (state) args.push("--state", state);
+  if (forSecs) args.push("--for", String(forSecs));
   const child = spawn(process.execPath, args, { env, stdio: ["ignore", "pipe", "pipe"] });
   track(child);
   const w = { child, closed: false, code: null, out: "", err: "" };
@@ -978,6 +980,77 @@ async function W28() {
   } finally { killStrayStubs(); }
 }
 
+// W29: --state closes the re-arm gap. A change landing between one poll's exit
+// and the next arm is reported by the next arm exactly once; without --state
+// the same sequence loses it (the baseline is "now" on every arm).
+async function W29() {
+  useRoots("w29");
+  const repoDir = makeRepo();
+  const key = repoKey(repoDir);
+  const home = mkTask(key, "home", "Home");
+  const alpha = mkTask(key, "alpha", "Alpha");
+  watchSet(home, { watched: [alpha] });
+  const other = "aaaa0029-0000-4000-8000-000000000029";
+
+  const bare = spawnWait(home);
+  await settle(bare);
+  decideRow(alpha, other);
+  await waitExit(bare, 12000);
+  decideRow(alpha, other);
+  const bareAgain = spawnWait(home);
+  const bareArmed = await settle(bareAgain);
+  check(bareArmed && await stillRunning(bareAgain, 1200), "W29: without --state the change between two arms is lost (today's gap)");
+  await killWait(bareAgain);
+
+  const state = path.join(mk("w29-state"), "poll.json");
+  const first = spawnWait(home, { state });
+  await settle(first);
+  const n = decideRow(alpha, other);
+  check(await waitExit(first, 12000), `W29: the first stateful arm wakes (${first.code}: ${first.out.trim() || first.err.trim().slice(0, 160)})`);
+  check(first.out.trim() === `wake=decide decision_id=${n} task=${alpha}`, `W29: the first arm reports event N (${JSON.stringify(first.out.trim())})`);
+  const n1 = decideRow(alpha, other);
+  const second = spawnWait(home, { state });
+  check(await waitExit(second, 12000), `W29: the second arm wakes at once (${second.code}: ${second.out.trim() || second.err.trim().slice(0, 160)})`);
+  check(second.code === 0 && second.out.trim() === `wake=decide decision_id=${n1} task=${alpha}`,
+    `W29: the second arm reports N+1 only, never N again (${JSON.stringify(second.out.trim())})`);
+}
+
+// W30: a session that went live → needs_input between two --state arms wakes
+// the second arm (the roster baseline rides the state file, not the clock).
+async function W30() {
+  useRoots("w30");
+  const repoDir = makeRepo();
+  const key = repoKey(repoDir);
+  const home = mkTask(key, "home", "Home");
+  const alpha = mkTask(key, "alpha", "Alpha");
+  watchSet(home, { watched: [alpha] });
+  const SID = "aaaa0030-0000-4000-8000-000000000030";
+  setZmx([zl(`Conductor-${SID.slice(0, 8)}`)]);
+  register({ session_id: SID, terminal_id: "tw30", mux: { kind: "zmx", name: `Conductor-${SID.slice(0, 8)}` }, task_dir: alpha, repo_key: key.key });
+  const state = path.join(mk("w30-state"), "poll.json");
+  const first = spawnWait(home, { state, forSecs: 1 });
+  check(await waitExit(first, 12000) && first.code === 0 && first.out.trim() === "", `W30: the bounded first arm ends quietly (${first.code}: ${first.out.trim() || first.err.trim().slice(0, 160)})`);
+  session.recordSignal(path.join(process.env.AGENTS_SESSIONS_ROOT, "tw30"), { message: "waiting", kind: "idle_prompt" });
+  const second = spawnWait(home, { state });
+  check(await waitExit(second, 12000), `W30: the second arm wakes (${second.code}: ${second.out.trim() || second.err.trim().slice(0, 160)})`);
+  check(second.code === 0 && second.out.trim() === `wake=needs_input session=${SID} task=${alpha}`,
+    `W30: the second arm reports the change made between arms (${JSON.stringify(second.out.trim())})`);
+}
+
+// W31: --for ends a quiet poll cleanly: exit 0, no wake lines, state written.
+async function W31() {
+  useRoots("w31");
+  const repoDir = makeRepo();
+  const key = repoKey(repoDir);
+  const home = mkTask(key, "home", "Home");
+  watchSet(home);
+  const state = path.join(mk("w31-state"), "poll.json");
+  const w = spawnWait(home, { state, forSecs: 1 });
+  check(await waitExit(w, 12000), `W31: the bounded poll exits on its own (${w.err.trim().slice(0, 160)})`);
+  check(w.code === 0 && w.out === "", `W31: exit 0 with no wake lines (${w.code}, ${JSON.stringify(w.out)})`);
+  check(fs.existsSync(state) && typeof JSON.parse(fs.readFileSync(state, "utf8")).lastSeenId === "number", "W31: the state file was written with the event cursor");
+}
+
 // The registry in run order. The selector honors ENGINE_WAIT_ONLY — a single
 // label or a comma list, how the kill-the-suite scenarios re-run this file as
 // a child; unset runs every block in order; an unknown label throws, so the
@@ -989,6 +1062,7 @@ const SCENARIOS = [
   ["W17", W17], ["W18", W18], ["W19b", W19b], ["W19", W19],
   ["W20", W20], ["W21", W21], ["W22", W22], ["W23", W23], ["W24", W24],
   ["W25", W25], ["W26", W26], ["W27", W27], ["W28", W28],
+  ["W29", W29], ["W30", W30], ["W31", W31],
 ];
 
 async function scenarios() {

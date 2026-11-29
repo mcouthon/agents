@@ -213,9 +213,33 @@ function pavProbe(port) {
   return { ok: code !== "000", code, at: new Date().toISOString() };
 }
 
+/** The newest turn evidence in one transcript, ms; null when it cannot be read or holds none. */
+function transcriptClockMs(transcriptPath) {
+  const tf = deriveLib().transcriptTailFacts(transcriptPath);
+  if (!tf) return null;
+  const times = [tf.newestEvidenceMs, tf.newestMarkerMs].filter((t) => Number.isFinite(t));
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
 /**
- * The coordinator's deafness clock: the newest turn row in its transcript
- * against the wake-worthy facts of its watched world — a watched session's
+ * When the seat's background subagents last ran, ms. A coordinator parked on a
+ * Lookout holds its main thread idle while the Lookout works, so the
+ * subagents' own transcripts (<session>/subagents/agent-*.jsonl) are part of
+ * the seat hearing.
+ */
+function subagentClockMs(transcriptPath) {
+  const dir = path.join(path.dirname(transcriptPath), path.basename(transcriptPath, ".jsonl"), "subagents");
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return null; }
+  const times = names.filter((n) => /^agent-.*\.jsonl$/.test(n))
+    .map((n) => transcriptClockMs(path.join(dir, n)))
+    .filter((t) => t !== null);
+  return times.length > 0 ? Math.max(...times) : null;
+}
+
+/**
+ * The coordinator's deafness clock: the newest turn row in its transcript or
+ * its subagents' transcripts against the wake-worthy facts of its watched world — a watched session's
  * fresh pending, and the watched-task event rows the poll itself wakes on.
  * Returns the coordinator's last-reaction ms when a wake-worthy fact is newer
  * than it by more than the deafness bound (the deaf "since"), else null. An
@@ -396,14 +420,13 @@ function tickHome(home, { roster, byHome, relay, launch, nowIso }) {
     // the transcript clock, shared by the deafness bound and the stall's "since"
     const liveReg = live ? regBySid.get(live.session_id) : null;
     let lastReactMs = null;
+    let lastHeardMs = null;
     if (liveReg && liveReg.transcript_path) {
-      const tf = deriveLib().transcriptTailFacts(liveReg.transcript_path);
-      if (tf) {
-        const times = [tf.newestEvidenceMs, tf.newestMarkerMs].filter((t) => Number.isFinite(t));
-        if (times.length > 0) lastReactMs = Math.max(...times);
-      }
+      lastReactMs = transcriptClockMs(liveReg.transcript_path);
+      const heard = [lastReactMs, subagentClockMs(liveReg.transcript_path)].filter((t) => t !== null);
+      lastHeardMs = heard.length > 0 ? Math.max(...heard) : null;
     }
-    const deafMs = live && !promptBlock ? deafSinceMs(home, lastReactMs, pendings, set) : null;
+    const deafMs = live && !promptBlock ? deafSinceMs(home, lastHeardMs, pendings, set) : null;
     const hearing = Boolean(live) && !promptBlock && deafMs === null;
     const why = !live ? "down" : promptBlock ? "prompt" : deafMs !== null ? "deaf" : null;
 
