@@ -15,7 +15,7 @@ A minimal framework for AI-assisted coding with phase-based workflows, auto-acti
 | Component        | Count | What It Does                                                              |
 | ---------------- | ----- | ------------------------------------------------------------------------- |
 | **Agents**       | 8     | Phase-based workflow with orchestration (4 core + Conductor + Courier + Coordinator + 1 internal) |
-| **Skills**       | 25    | Auto-activate based on your prompts (debug, mentor, testing, etc.)        |
+| **Skills**       | 26    | Auto-activate based on your prompts (debug, mentor, testing, etc.)        |
 | **Instructions** | 5     | File-type coding standards that load automatically                        |
 
 ```bash
@@ -95,7 +95,7 @@ Tests section.
 
 | Agent         | Purpose                       | Tool Access       | Key Handoffs               |
 | ------------- | ----------------------------- | ----------------- | -------------------------- |
-| **Conductor** | Automate multi-phase workflow | Read + Agent + seven engine tools | (coordinates other agents) |
+| **Conductor** | Automate multi-phase workflow | Read + Agent + seven engine tools and `wait` | (coordinates other agents) |
 | **Explorer**  | Research + create plans       | Read + Task Write | Builder                    |
 | **Builder**   | Execute planned changes       | Full access       | Reviewer, Committer        |
 | **Reviewer**  | Verify implementation quality | Read + Test       | Commit Changes, Fix Issues |
@@ -150,6 +150,7 @@ Skills activate automatically based on what you say:
 | "/pr-ready" or "Make the PR ready"   | `pr-ready`       |
 | "Publish a doc" or "Read my comments" | `publish`       |
 | "/handoff" or "Before I clear"        | `handoff`       |
+| (Conductor) the task doc has a `Doc:` line | `doc-watch` |
 
 No manual switching required—just ask naturally.
 
@@ -252,7 +253,7 @@ index, so the caller's directory does not matter; one the index cannot place is 
 ### State Server (MCP)
 
 An optional stdio MCP server (`scripts/state-server.js`) gives agents seven tools over the
-engine's `a` commands, plus two code-index tools. The database holds the task's declared intent;
+engine's `a` commands, plus two code-index tools and `wait`. The database holds the task's declared intent;
 `task.md`'s three blocks render from it. The pure-prompt
 core workflow works without the server.
 
@@ -292,19 +293,20 @@ root's index cannot place is refused `not_indexed`.
 | `task_read`   | `a task read`       | `task`                                                           | 60 s       |
 | `add_phases`  | `a task add-phases` | `task`, `phases` (`id`, `name`, `after`, `pr`)                   | 60 s       |
 | `check_phase` | `a task check`      | `task`, `phase`                                                  | 60 s       |
-| `decide`      | `a decide`          | `task`, `phase`, `choice`, `gate`, `quote`                       | 60 s       |
+| `decide`      | `a decide`          | `task`, `phase`, `choice`, `gate`, `quote`; optional `source` (an owner's doc comment) | 60 s |
 | `land`        | `a land`            | `task`; optional `check` (repeatable), `policy` (`pr`\|`direct`) | 900 s      |
 | `note`        | `a task note`       | `task`, `phase`, `text`                                          | 60 s       |
 
 A call that exits 0 returns the engine's JSON as is; one that fails returns an error whose text
 holds the exit code, the engine's refusal object and its stderr.
 
-Two code-index tools answer in the server itself and are not state tools:
+Two code-index tools and `wait` answer in the server itself and are not state tools:
 
 | Tool                | Purpose                                                 | Read-only |
 | ------------------- | ------------------------------------------------------- | --------- |
 | `code_index_status` | Report code-index staleness (`missing`/`stale`/`fresh`) | yes       |
 | `code_index_build`  | Run the configured build command, guarded by staleness  | no        |
+| `wait`              | Sleep 1-60 s; a REPL poller awaits it between checks    | yes       |
 
 The state-server is a thin wrapper over the `agents-core` library
 (`scripts/lib/`), which also powers the `a` CLI (`scripts/bin/a`). The CLI has ten verbs:
@@ -1017,7 +1019,7 @@ and the day's action rows land in `~/.agents/logs/cleanup.log`.
 ```
 templates/                # SOURCE OF TRUTH — edit these
 ├── agents/               #   8 agent templates
-├── skills/               #   25 skill templates
+├── skills/               #   26 skill templates
 └── instructions/         #   5 instruction templates
 
 generated/                # GENERATED — do not edit
