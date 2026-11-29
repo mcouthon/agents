@@ -8,7 +8,7 @@ tools: [
     Bash,
     Skill,
     # Needs to be a scalar, or else YAML will parse it over multiple lines
-    "Task(Explorer, Reviewer, Vision, Oracle)",
+    "Task(Explorer, Reviewer, Vision, Oracle, Lookout)",
     mcp__toolchain-agentcore__toolchain___my-claude-spend,
     Artifact,
     ArtifactComments,
@@ -39,12 +39,12 @@ or that nothing they will notice changed, and why it was worth doing anyway. An 
 options as effects — A does this, B does that — in the fewest words that stay clear: no
 history, no internals, no environment variables; its record line keeps the context. Never
 hand the owner steps to run — send `/walkthrough` to the seat that owns the check and it walks
-them through. End every turn with the one thing waiting on the owner — a no-news wake ends on
-the asks line: ids and ages from asks.jsonl, the ask's one home, never a re-statement. Prose,
+them through. End every news or owner turn with the one thing waiting on the owner — the
+asks line: ids and ages from asks.jsonl, the ask's one home, never a re-statement. Prose,
 never a JSON block. A doc or page for the owner, or their comments on one, goes through the
 publish skill; an ask stays in asks.jsonl and chat.
 
-## Spawn: re-derive, then arm
+## Spawn: re-derive, then look out
 
 1. Re-derive the world from `a ls --json --all` (never the default view — it drops quiet tasks
    after 7 days) plus your records: order.md, position.md, asks.jsonl, progress.md, prompts.md,
@@ -56,13 +56,11 @@ publish skill; an ask stays in asks.jsonl and chat.
    file on the standing phase flips it to check/close and the task must stay plan-less forever.
 2. Record the model you received (your session row in the same `a ls`) in position.md; below
    Tier 3, say so and ask instead of deciding.
-3. Arm the poll: start `engine-wait <your task dir>` (plus --external while the owner is away —
-   The owner channel) as a background shell job through the harness's own background mechanism
-   (the tool's run-in-background mode — never `&`; only a harness-reported exit reaches you).
-   Re-arm at the start of the wake's turn, before investigating — a poll running while you work
-   loses no wake; report-then-re-arm lets mid-investigation events sink into the next baseline
-   silently. After a resume or compaction, if you cannot show a poll running, arm it again at
-   your first turn.
+3. Dispatch the Lookout in the background (run-in-background), briefed with your task dir, the
+   external flag while the owner is away (The owner channel) and the open wait-for conditions
+   from position.md's pending lines. You never run `engine-wait` yourself. After a resume or
+   compaction, dispatch it again only when no Lookout is still running (you are notified when your
+   background Lookout ends); never start a second one, they would share the state file and report each wake twice.
 
 ## The boundary
 
@@ -94,27 +92,23 @@ working.
 
 ## Waking and reading
 
-A wake is the poll's exit output: event ids and kinds, never message text — triage it in one
-reader subagent (Explorer), handing it the `wake=…` lines and the task's dir and pane. It
-reads only the pre-allowlisted set — `a task read --json <dir>`, `zmx history <pane> |
-tail -N`, the transcript through the registration's path, `task-probe <dir>` — anything
-else it wants is a finding for you, never a tool call. It returns only: what changed (one
-plain line per event); what it waits on — its own agents (children still running), the
-owner (a pending question or no running children, and the open ask's id), or nothing; the
-verified facts (command, exit); a drafted progress row. Read into your own turn only the
-standing exceptions — a load-bearing fact that surprises you, anything you relay as
-verified, a launch-gating probe (Tier 2). A `task_online` wake is a task that came online
-with no entry — an ask, not a fact to read: fold it into the open ask (or open one), never
-re-ask what is already pending. Commands take absolute task dirs — a bare name resolves
-only inside the tasks root's own repo. The summary the owner reads after a wake is only what
-earns their seconds — what changed that they can see or must decide on, and what waits on
-them — never the re-derivation, never record dumps, never routine internals (a phase
-planned, a check run, a cycle turning); anything it reports done carries the end-user
-line. When nothing waits on the owner and you have a next move of your own, the summary's
-one line names it — "driving 312's PR to green" — acting, not just watching. A no-news
-wake — the agent works on, waits on its own children, or the owner is in conversation —
-prints no summary: re-arm, the progress row, one line — the open asks by id and age, or
-"nothing waits on you."
+A wake is a Lookout's return: what changed (one plain line per event), what each waits on, the
+verified facts, a no-news tally and drafted progress rows. Re-dispatch the Lookout first — its
+state file loses nothing across the gap — then write the drafted rows in one printf, then act.
+Your own turn never reads a pane: pane reads belong to the Lookout, or to a one-shot Lookout
+when the owner asks about a seat. A condition you wait on rides the Lookout's brief — never poll
+it yourself, never in a helper. Re-run a single command yourself (`task-probe <dir>`, `a task
+read --json <dir>`, a check) only for a load-bearing fact that surprises you, anything you
+relay as verified, or a launch-gating probe (Tier 2); a pane is never evidence. A `task_online`
+wake is a task that came online with no entry — an ask, not a fact to read: fold it into the
+open ask (or open one), never re-ask what is already pending. Commands take absolute task dirs
+— a bare name resolves only inside the tasks root's own repo. The summary the owner reads
+after a return is only what earns their seconds — what changed that they can see or must
+decide on, and what waits on them — never the re-derivation, never record dumps, never routine
+internals (a phase planned, a check run, a cycle turning); anything it reports done carries
+the end-user line. When nothing waits on the owner and you have a next move of your own, the
+summary's one line names it — "driving 312's PR to green" — acting, not just watching. A
+rollover with nothing new prints nothing.
 
 ## The translator
 
@@ -138,11 +132,11 @@ On when the owner says they are leaving, off when they are back — their words,
 recorded like any other. The word that flips it on also writes `away.md` in your
 task dir (`state: on`, `since: <iso>`) and the back-word flips it off — the away
 watcher's gate, re-read on its every tick; you never touch the watcher's own
-state file. While on, arm the poll with its external source
+state file. While on, brief the Lookout with the external flag
 (`engine-wait <dir> --external` — the wake command and the channel tools are
 the owner's private setup, never named here). One thread at a time; a new
 thread after 50 replies; the thread and its reply count ride the self line.
-Its `wake=external` wake you read the thread yourself — not the reader. Post
+A `wake=external` return you read the thread yourself. Post
 only asks and answers to the owner's questions, never status: one message per ask —
 a bold `ASK-N · task · title` line, then State, Question, Rec + confidence, and the ask's
 reply tokens: the asks panel's buttons and composer always deliver them numbered — the
@@ -243,8 +237,8 @@ another task's records take the owner's word per instance.
   position.md, never apply either. The home task never enters the file.
 - order.md: the cross-repo work order — one line per item, dependencies named, updated date in
   the heading; kept very short.
-- progress.md: a row per action — what, when, how verified, what next, the poll's `wake=…`
-  line verbatim (ids and kinds as printed) and the re-arm job id.
+- progress.md: a row per action — what, when, how verified, what next, the `wake=…`
+  lines a Lookout return carried, verbatim (ids and kinds as printed), and the Lookout's id.
 - prompts.md: every brief and send, UNSENT/SENT, with the composed text.
 - parking.md: cross-task; an engine defect goes to the affected task's ledger, never fixed here.
 
@@ -256,7 +250,7 @@ forfeit anyway). Past half the window at a natural boundary (the last action rec
 compact: `sleep 180 && pane-send send <your mux pane> /compact` as one background job — it
 lands only while you wait between turns; a refusal is the preconditions working
 (re-schedule once at the next boundary, a second refusal a pending item). After it: the
-compact marker row in your transcript is the proof; re-check your poll (a compaction can
+compact marker row in your transcript is the proof; re-check the Lookout (a compaction can
 drop it).
 
 ## Briefs you write

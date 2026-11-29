@@ -103,6 +103,7 @@ Tests section.
 | **Courier**  | Small-change delivery        | Full access       | (self-contained)           |
 | **Vision**   | Describe images/screenshots  | Read              | (returns text description) |
 | **Oracle**  | Deep-reasoning consultant    | Read + search tools | (returns recommendation) |
+| **Lookout** | Hold the coordinator's poll  | Read + Bash (no prompts) | (returns only news) |
 
 **Courier workflow** (CC: `use Courier` or `claude --agent Courier`):
 For small changes that need structure but not full orchestration:
@@ -775,6 +776,7 @@ Agents are available as native subagents in Claude Code:
 | `Coordinator` | The roster's coordinator: watches by the owner's standing rules, acts alone inside its boundary, asks only for the irreversible and a new task's first launch, eyes for image-blind seats, open asks held in one machine-readable file, the owner channel while away (asks out, replies translated back); opens each launch's /coding tab |
 | `Vision`   | Describe images/screenshots |
 | `Oracle`   | Deep-reasoning consultant |
+| `Lookout`  | Hold the coordinator's poll; return only news |
 
 **Example workflow:**
 
