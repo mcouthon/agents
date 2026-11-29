@@ -1995,8 +1995,8 @@ t100_list=$(sed -n 's/^ *for skill in \(.*\); do$/\1/p' "$SCRIPT_DIR/install.sh"
 [[ "$t100_list" == "$t100_count" ]] || { t100_ok=false; echo "  Test 100: install.sh lists $t100_list skills; templates hold $t100_count"; }
 grep -q 'pr-ready' "$SCRIPT_DIR/install.sh" || { t100_ok=false; echo "  Test 100: pr-ready drifted out of install.sh's list again"; }
 grep -q 'big-think' "$SCRIPT_DIR/install.sh" || { t100_ok=false; echo "  Test 100: install.sh's list lost big-think"; }
-grep -qF '25 skill templates' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README File Structure count is not 25"; }
-grep -qE '^\| \*\*Skills\*\* +\| 25 ' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README What You Get skill count is not 25"; }
+grep -qF '26 skill templates' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README File Structure count is not 26"; }
+grep -qE '^\| \*\*Skills\*\* +\| 26 ' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README What You Get skill count is not 26"; }
 grep -qF '"10x this" or "Think bigger"' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README skills table lacks the big-think row"; }
 [[ "$t100_ok" == true ]] && pass "Big-think registration: template, generated, install list and README in lockstep ($t100_count skills)" \
   || fail "Big-think registration drifted (see above)"
@@ -2062,15 +2062,22 @@ grep -q '^## Task doc' "$t103_skill" && grep -q 'Owner review' "$t103_skill" \
   || { t103_ok=false; echo "  Test 103: publish skill lost the Task doc section"; }
 grep -q 'it is denied from an agent seat' "$t103_skill" \
   && { t103_ok=false; echo "  Test 103: publish skill still says query is denied"; }
-grep -q 'with no task context and records' "$t103_skill" && grep -q 'arm no watch' "$t103_skill" \
+grep -q 'no task context' "$t103_skill" && grep -q 'arm no watch' "$t103_skill" \
   && grep -q 'never an approval' "$t103_skill" \
-  || { t103_ok=false; echo "  Test 103: publish skill lost the @Claude warning, no-watch or never-an-approval rule"; }
+  || { t103_ok=false; echo "  Test 103: publish skill lost the sent-comment warning, no-watch or never-an-approval rule"; }
 for t103_p in 'agents/conductor.md|publish skill, Task doc' 'agents/explorer.md|your plan and research go in the task doc' \
   'skills/plan-phase/SKILL.md|Revise it from' 'skills/walkthrough/SKILL.md|publish skill, Task doc'; do
   grep -q "${t103_p#*|}" "$SCRIPT_DIR/generated/claude/${t103_p%%|*}" \
     || { t103_ok=false; echo "  Test 103: ${t103_p%%|*} lost its task-doc pointer"; }
 done
-[[ "$t103_ok" == true ]] && pass "Task doc: Conductor in auto mode, publish skill section, four seats name the doc" \
+t103_watch="$SCRIPT_DIR/generated/claude/skills/doc-watch/SKILL.md"
+grep -q 'mcp__state-manager__wait' "$t103_cond" && grep -q 'doc-watch skill' "$t103_cond" \
+  || { t103_ok=false; echo "  Test 103: conductor.md lost the wait tool or the doc-watch pointer"; }
+grep -q 'doc-comment:' "$t103_watch" && grep -q 'lgtm' "$t103_watch" && ! grep -q 'lgtm' "$t103_cond" \
+  || { t103_ok=false; echo "  Test 103: the doc-watch skill must carry the source rule and the approve words, alone"; }
+grep -q 'Agents:' "$t103_skill" \
+  || { t103_ok=false; echo "  Test 103: publish skill lost the Agents: comment prefix"; }
+[[ "$t103_ok" == true ]] && pass "Task doc: Conductor in auto mode, publish skill section, four seats name the doc, doc-watch wired" \
   || fail "Task doc wiring drifted (see above)"
 
 # Test 104: the judgment ledger reaches the coordinator seat, bounded: judgments/
