@@ -287,20 +287,6 @@ const sleep = (ms) => spawnSync("sleep", [String(ms / 1000)]);
   check(row3.recorded_by === null, `DH6: with neither env nor flag, recorded_by is null for non-waived (${row3.recorded_by})`);
 }
 
-// DH7: a doc comment is decided once, even after the collapse window.
-{
-  const dir = makeTask();
-  const source = "doc-comment:6NydZ/dae27937-00e6";
-  const firstId = db.insertDecision({ task_id: db.taskIdOf(dir), phase_id: 1, choice: "approve", gate: null, plan_hash: null, quote: "lgtm", recorded_by: source, decided_at: new Date(Date.now() - 11 * 60 * 1000).toISOString() });
-  const first = { decision_id: firstId };
-  const again = decide({ taskDir: dir, phaseId: 1, choice: "approve", quote: "lgtm", recordedBy: source });
-  check(again.decision_id === first.decision_id && rows(dir).length === 1, `DH7: the same doc comment decided again returns the same row (${first.decision_id}, ${again.decision_id}, ${rows(dir).length} rows)`);
-  const chatOnly = attempt(() => decide({ taskDir: dir, phaseId: 1, choice: "accept", quote: "accept", recordedBy: "doc-comment:6NydZ/accept-comment" }));
-  check(chatOnly.err && chatOnly.err.code === "doc_comment_choice" && rows(dir).length === 1, `DH7: accept from a doc comment is refused and writes no row (${chatOnly.err && chatOnly.err.code})`);
-  const other = decide({ taskDir: dir, phaseId: 1, choice: "approve", quote: "lgtm", recordedBy: "doc-comment:6NydZ/other-comment" });
-  check(other.decision_id !== first.decision_id && rows(dir).length === 2, `DH7: another comment with the same words is its own decision (${rows(dir).length} rows)`);
-}
-
 fs.rmSync(root, { recursive: true, force: true });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

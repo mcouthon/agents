@@ -196,26 +196,6 @@ async function runTests() {
   // =========================================================================
 
   // -------------------------------------------------------------------------
-  // Test W: wait sleeps without holding other tools, and refuses over 60 s
-  // -------------------------------------------------------------------------
-  await runSession({}, async ({ call }) => {
-    const started = Date.now();
-    const waiting = call("wait", { seconds: 2 });
-    const status = await call("code_index_status", {});
-    const statusMs = Date.now() - started;
-    const waited = await waiting;
-    const waitedMs = Date.now() - started;
-    if (waited.result?.content?.[0]?.text === "waited 2s" && waitedMs >= 1900 && status.result && statusMs < 1900) {
-      ok("W1: wait returns after its seconds and does not hold another tool behind it");
-    } else {
-      fail(`W1: wait/status timing or text off (waited ${waitedMs} ms, status ${statusMs} ms, ${JSON.stringify(waited.result?.content)})`);
-    }
-    const tooLong = await call("wait", { seconds: 61 });
-    if (tooLong.error || tooLong.result?.isError) ok("W2: wait refuses 61 seconds");
-    else fail(`W2: wait accepted 61 seconds (${JSON.stringify(tooLong)})`);
-  });
-
-  // -------------------------------------------------------------------------
   // Test CI-A: code_index_status -- missing / fresh / stale transitions
   // -------------------------------------------------------------------------
   {

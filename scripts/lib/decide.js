@@ -16,10 +16,8 @@ const taskLib = require("./task");
 const { fail } = require("./start");
 const { withLock } = require("./lock");
 const adapter = require("./adapter").forHarness();
-const { DOC_COMMENT_SOURCE } = require("./render");
 
 const CHOICES = ["approve", "accept", "reject", "answer", "skip", "land_anyway", "waived"];
-const DOC_COMMENT_CHOICES = ["approve", "reject", "answer"];
 const GATES = ["task-plan", "phase-plan", "phase-build", "finalize", "land"];
 
 const DECIDE_COLLAPSE_WINDOW_MS = 10 * 60 * 1000;
@@ -92,9 +90,8 @@ function checkShape({ choice, phaseId, gate }) {
  * `expectPlanHash` refuses when the on-disk plan hash differs (stale-yes guard).
  * `recordedBy` overrides the recorded_by authorship (the events row's sessionId
  * stays adapter.ownSessionId() — it records who ran the command, not whose
- * authorship the row claims). Identical decides within the collapse window,
- * and any repeat of a `doc-comment:` recordedBy, return the existing row
- * without inserting a second one.
+ * authorship the row claims). Identical decides within the collapse window
+ * return the existing row without inserting a second one.
  */
 function decide({ taskDir, phaseId, choice, gate, quote, expectPlanHash, recordedBy }) {
   if (!CHOICES.includes(choice)) {
@@ -106,9 +103,6 @@ function decide({ taskDir, phaseId, choice, gate, quote, expectPlanHash, recorde
   checkShape({ choice, phaseId, gate });
   if (recordedBy !== undefined && recordedBy !== null && recordedBy.trim() === "") {
     throw refusal(2, "bad_recorded_by", "A recorded-by id must be non-empty.", "pass a session id or drop the flag");
-  }
-  if (typeof recordedBy === "string" && recordedBy.startsWith(DOC_COMMENT_SOURCE) && !DOC_COMMENT_CHOICES.includes(choice)) {
-    throw refusal(2, "doc_comment_choice", `A doc comment cannot record "${choice}".`, `type ${choice} in the Conductor's chat; a doc comment records ${DOC_COMMENT_CHOICES.join(", ")}`);
   }
   const taskId = db.taskIdOf(taskDir);
   if (taskId === null) throw refusal(2, "no_task_row", `${taskDir} has no row in the agents database.`, "pass a task dir under the central tasks root");
@@ -128,7 +122,7 @@ function decide({ taskDir, phaseId, choice, gate, quote, expectPlanHash, recorde
   }
 
   return withLock(taskDir, holder(), () => {
-    const existing = findDocCommentDecision(taskId, recordedBy) || findCollapse(taskId, phase ? phase.id : null, choice, planHash, quote);
+    const existing = findCollapse(taskId, phase ? phase.id : null, choice, planHash, quote);
     if (existing) {
       return { decision_id: existing.decision_id, choice, quote, advice: require("./advise").adviceFor(taskDir, task) };
     }
@@ -141,11 +135,6 @@ function decide({ taskDir, phaseId, choice, gate, quote, expectPlanHash, recorde
     require("./db-export").exportTask(taskId);
     return { decision_id: decisionId, choice, quote, advice: require("./advise").adviceFor(taskDir, task) };
   });
-}
-
-/** A doc comment is decided once: the row an earlier run wrote for the same comment. */
-function findDocCommentDecision(taskId, recordedBy) {
-  return typeof recordedBy === "string" && recordedBy.startsWith(DOC_COMMENT_SOURCE) ? db.decisionByRecordedBy(taskId, recordedBy) : null;
 }
 
 /** Scan for an identical decision within the collapse window. */

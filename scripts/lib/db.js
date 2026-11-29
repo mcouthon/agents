@@ -549,12 +549,6 @@ function insertDecision({ task_id, phase_id, choice, gate, plan_hash, quote, rec
   return Number(info.lastInsertRowid);
 }
 
-/** The decision a given recorded_by id wrote on a task, or null. */
-function decisionByRecordedBy(taskId, recordedBy) {
-  const row = write().get("SELECT * FROM decisions WHERE task_id = ? AND recorded_by = ? ORDER BY decision_id LIMIT 1", taskId, recordedBy);
-  return row ? { ...row } : null;
-}
-
 function listDecisions({ taskId } = {}) {
   const rows = taskId === undefined || taskId === null
     ? write().all("SELECT * FROM decisions ORDER BY decision_id")
@@ -797,7 +791,7 @@ module.exports = {
   listTasks, taskIdOf, findTask, getTask, maxTaskNumber, createTaskRow, upsertPhases, listPhases,
   insertCheckmark, checkmarkOf, checkmarksOf, setTaskWorktree, tasksOnWorktree, setTaskKnob,
   intentRecency, setTaskDisposition, markDeletedUnder,
-  insertDecision, decisionByRecordedBy, listDecisions, insertNote, listNotes, listCheckRuns,
+  insertDecision, listDecisions, insertNote, listNotes, listCheckRuns,
   pendingFoldOf, listPendingFolds,
   upsertSession, upsertRepo, deleteRepo, listSessions, listRepos, repoOf,
   counts, backup, backupAge, describe, storedKey,
