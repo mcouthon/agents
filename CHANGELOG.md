@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The Conductor and the Courier can schedule their own next turn.** Both now list Claude Code's `CronCreate`, `CronList`, `CronDelete` and `ScheduleWakeup`, so a seat can set a one-shot or recurring prompt in its own session or pace a self-paced loop; it schedules only when asked, as no instruction asks yet. The Coordinator gets none (engine-wait and the Lookout wake it), nor do the subagents (Claude Code strips the tools from them). A generator test pins both grants and the Coordinator's absence.
+
 - **A Lookout holds the coordinator's poll, so its pane shows only what the owner should read.** The coordinator no longer arms `engine-wait` or reads panes in its own turns: it dispatches a cheap background Lookout (sonnet, low effort, `dontAsk` so a command outside the allowlist is denied rather than prompting) that sits on the poll, makes every pane read itself, and returns only on news, a met wait-for condition, an outside wake or a 30-minute rollover. A wake with nothing in it (a seat working on, waiting on its own agents, the owner in conversation, routine internals) never becomes a coordinator turn. A news turn ends on the asks line; a rollover with nothing new prints nothing. `engine-wait` gains `--state <file>` (a poll keeps its place between arms: a change between one exit and the next arm is reported by the next, exactly once) and `--for <secs>` (a quiet poll ends cleanly under a tool's time cap). The away watcher counts a seat's background subagents' transcripts as the seat hearing, so a quiet pane is not read as deaf.
 
 - **The coordinator keeps a judgment ledger, and relays composed prose.** A new `judgments/`

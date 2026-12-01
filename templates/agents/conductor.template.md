@@ -7,6 +7,10 @@ cc:
       Read,
       Glob,
       Skill,
+      CronCreate,
+      CronList,
+      CronDelete,
+      ScheduleWakeup,
       # Needs to be a scalar, or else YAML will parse it over multiple lines
       "Task(Explorer, Builder, Reviewer, Committer, Vision, Oracle)",
       mcp__state-manager__prime,

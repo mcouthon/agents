@@ -2050,6 +2050,22 @@ t104_size=$(wc -c < "$t104_gen")
 [[ "$t104_ok" == true ]] && pass "Judgment ledger: Records bullet, spawn exclusion, closed lists, composed relay, size budget" \
   || fail "Judgment ledger wiring drifted (see above)"
 
+# Test 105: the Conductor and the Courier can schedule their own next turn; the
+# Coordinator cannot (engine-wait and the Lookout wake it at no model cost).
+t105_ok=true
+for t105_f in conductor courier coordinator; do
+  t105_head=$(awk 'NR>1 && /^---$/ {exit} {print}' "$SCRIPT_DIR/generated/claude/agents/${t105_f}.md")
+  [[ "$t105_f" == coordinator ]] && t105_want=false || t105_want=true
+  for t105_tool in CronCreate CronList CronDelete ScheduleWakeup; do
+    t105_has=false
+    grep -qE "(^|[ ,\[])${t105_tool}(,|\]|$)" <<<"$t105_head" && t105_has=true
+    [[ "$t105_has" == "$t105_want" ]] \
+      || { t105_ok=false; echo "  Test 105: ${t105_f}.md lists ${t105_tool}: $t105_has, expected $t105_want"; }
+  done
+done
+[[ "$t105_ok" == true ]] && pass "Scheduling tools: Conductor and Courier list all four, Coordinator none" \
+  || fail "Scheduling tool grants drifted (see above)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then
