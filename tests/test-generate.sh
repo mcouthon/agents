@@ -1412,9 +1412,9 @@ BUILDER_F="$SCRIPT_DIR/generated/claude/agents/builder.md"
 grep -qF 'disallowedTools: [Write, Edit]' "$COMMIT_F" \
   || { role_ok=false; echo "  Committer missing Edit in disallowedTools"; }
 # Verify Edit is NOT in the tools list (exact-string match confirms the full
-# expected list including Skill + AskUserQuestion, and no Edit).
-grep -qF 'tools: [Skill, Read, Grep, Glob, Bash, AskUserQuestion, "Task(Explorer)", TaskList, TaskGet, StructuredOutput, Artifact, ArtifactComments, "mcp__claude_ai_Claude_Docs__*"]' "$COMMIT_F" \
-  || { role_ok=false; echo "  Committer tools list mismatch (expected Skill + AskUserQuestion, no Edit)"; }
+# expected list including Skill, and no Edit).
+grep -qF 'tools: [Skill, Read, Grep, Glob, Bash, "Task(Explorer)", TaskList, TaskGet, StructuredOutput, Artifact, ArtifactComments, "mcp__claude_ai_Claude_Docs__*"]' "$COMMIT_F" \
+  || { role_ok=false; echo "  Committer tools list mismatch (expected Skill, no Edit)"; }
 
 # (3) Conductor 2f: Committer prompt has no task.md "✅ Done" update.
 # "After successful commit, update .tasks" is unique to the old Committer prompt.
@@ -1436,55 +1436,6 @@ grep -qF 'Set current phase status to 🔄 In Progress' "$BUILDER_F" \
 
 [[ "$role_ok" == true ]] && pass "Agent role separation: Committer/Reviewer make no edits; Conductor prefers Builder/Explorer" \
   || fail "Agent role separation regressed (see lines above)"
-
-# Test 70: Committer has non-interactive gh pr create instruction (task 116).
-# 'gh pr create --title' is the load-bearing literal — it had zero occurrences
-# before this task, so incidental reuse cannot inflate the count.
-if grep -q 'gh pr create --title' "$SCRIPT_DIR/generated/claude/agents/committer.md"; then
-  pass "Committer non-interactive gh pr create instruction present"
-else
-  fail "Committer missing non-interactive gh pr create instruction"
-fi
-
-# Test 71: Committer prohibits bare gh pr create (task 116).
-# The prohibition phrase must survive regeneration — guards against a future
-# refactor dropping the critical anti-hang instruction. The template must
-# format the prohibition on a SINGLE LINE (e.g. "NEVER run bare `gh pr create`")
-# so this line-by-line grep can match it.
-if grep -q 'NEVER.*bare.*gh pr create\|never bare.*gh pr create' \
-   "$SCRIPT_DIR/generated/claude/agents/committer.md"; then
-  pass "Committer prohibits bare gh pr create"
-else
-  fail "Committer missing bare gh pr create prohibition"
-fi
-
-# Test 72: Committer uses stdin pipe (--body-file -) for multi-line body (task 116).
-# '--body-file' is the load-bearing flag — it replaces the heredoc approach that
-# conflicted with the 5-line terminal limit.
-if grep -q '\-\-body-file' "$SCRIPT_DIR/generated/claude/agents/committer.md"; then
-  pass "Committer stdin-pipe body instruction present"
-else
-  fail "Committer missing --body-file instruction for multi-line --body"
-fi
-
-# Test 72b: Committer uses GH_PROMPT_DISABLED=1 for non-interactive gh pr create (task 116).
-# 'GH_PROMPT_DISABLED' is the load-bearing env var — it had zero occurrences
-# before this task. It suppresses all interactive prompts per-command without
-# changing global config.
-if grep -q 'GH_PROMPT_DISABLED' "$SCRIPT_DIR/generated/claude/agents/committer.md"; then
-  pass "Committer GH_PROMPT_DISABLED anti-hang instruction present"
-else
-  fail "Committer missing GH_PROMPT_DISABLED instruction"
-fi
-
-# Test 72c: Committer uses --fill for auto-derived PR body (task 116).
-# '--fill' is the simplest non-interactive form; it auto-derives title and
-# body from commit messages. This guard ensures it is not omitted.
-if grep -q '\-\-fill' "$SCRIPT_DIR/generated/claude/agents/committer.md"; then
-  pass "Committer --fill alternative present"
-else
-  fail "Committer missing --fill alternative"
-fi
 
 # Test 73: the Conductor drives the PR to ready at close — it no longer hands
 # the PR and its checks to the owner (task 162).
@@ -1995,8 +1946,8 @@ t100_list=$(sed -n 's/^ *for skill in \(.*\); do$/\1/p' "$SCRIPT_DIR/install.sh"
 [[ "$t100_list" == "$t100_count" ]] || { t100_ok=false; echo "  Test 100: install.sh lists $t100_list skills; templates hold $t100_count"; }
 grep -q 'pr-ready' "$SCRIPT_DIR/install.sh" || { t100_ok=false; echo "  Test 100: pr-ready drifted out of install.sh's list again"; }
 grep -q 'big-think' "$SCRIPT_DIR/install.sh" || { t100_ok=false; echo "  Test 100: install.sh's list lost big-think"; }
-grep -qF '25 skill templates' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README File Structure count is not 25"; }
-grep -qE '^\| \*\*Skills\*\* +\| 25 ' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README What You Get skill count is not 25"; }
+grep -qF '24 skill templates' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README File Structure count is not 24"; }
+grep -qE '^\| \*\*Skills\*\* +\| 24 ' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README What You Get skill count is not 24"; }
 grep -qF '"10x this" or "Think bigger"' "$SCRIPT_DIR/README.md" || { t100_ok=false; echo "  Test 100: README skills table lacks the big-think row"; }
 [[ "$t100_ok" == true ]] && pass "Big-think registration: template, generated, install list and README in lockstep ($t100_count skills)" \
   || fail "Big-think registration drifted (see above)"

@@ -20,7 +20,7 @@ Plan files so far for task `$task_slug`:
    approve → build → review → accept → commit → `check_phase`). When its
    move is `plan` or `revise`, `advice` names the phase to plan. Otherwise
    report what it says; for example, "Use /build-phase N to start building,
-   or /ship to commit completed work."
+   or let the Conductor's Committer commit completed work."
 
 2. Read `.tasks/${task_slug}/task.md` for full task context — the phase
    table, research findings, and the specific phase's details section.

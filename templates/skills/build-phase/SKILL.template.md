@@ -41,7 +41,7 @@ task has a plan for it.
 
 4. After Builder completes, report the results. Do NOT mark the phase
    as done: `check_phase` is the one progress writer, and the loop calls it
-   after the commit — use /ship to commit the changes first.
+   after the commit — the Conductor's Committer commits the changes first.
 
 ## Notes
 

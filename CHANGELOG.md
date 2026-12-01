@@ -548,6 +548,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **The framework's `ship` skill.** Claude Code reserves the name for its built-in command, so the skill no longer loaded and `/ship` already ran the built-in, which commits every uncommitted file and opens a PR outside `land`. build-phase, plan-phase and session-checkpoint now name the Conductor's Committer for the commit step, and reinstalling removes the installed copy. The Committer's PR-creation section, its `gh pr create` rule and its `AskUserQuestion` tool go too: `land` opens every PR.
+
 - **The global `setup.command` / `teardown.command` defaults.** Command
   resolution is per-repo only: `repos[origin].setup` / `.teardown`, where a
   value runs, `""` opts out, and absent means nothing is configured. An install

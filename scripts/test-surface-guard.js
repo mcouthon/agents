@@ -67,10 +67,10 @@ for (const phrase of ["a state ", "state_update", "state_add_phases", "state_ini
 
 {
   const root = freshTree("state-json");
-  append(root, "templates/skills/ship/SKILL.template.md", "Edit state.json by hand.");
+  append(root, "templates/skills/build-phase/SKILL.template.md", "Edit state.json by hand.");
   append(root, "scripts/lib/task.js", "// the v1 import reads state.json");
   const hits = run(root);
-  check(hits.some((h) => h.startsWith("templates/skills/ship/")) && !hits.some((h) => h.startsWith("scripts/lib/task.js:") && /state\.json/.test(h)), "G3: state.json is a hit in markdown and not in lib code");
+  check(hits.some((h) => h.startsWith("templates/skills/build-phase/")) && !hits.some((h) => h.startsWith("scripts/lib/task.js:") && /state\.json/.test(h)), "G3: state.json is a hit in markdown and not in lib code");
 }
 
 {
@@ -79,7 +79,7 @@ for (const phrase of ["a state ", "state_update", "state_add_phases", "state_ini
   check(hitsFor(root, "generated/claude/agents/builder.md").length === 1, "G4: generated markdown is scanned");
 }
 
-for (const skill of ["build-phase", "ship", "plan-phase", "session-checkpoint", "phase-review"]) {
+for (const skill of ["build-phase", "plan-phase", "session-checkpoint", "phase-review"]) {
   const root = freshTree(`skill-${skill}`);
   fs.rmSync(path.join(root, "templates", "skills", skill, "SKILL.template.md"));
   check(run(root).some((h) => h.includes(`templates/skills/${skill}/SKILL.template.md`) && /missing/.test(h)), `G5: a missing ${skill} skill is a hit`);

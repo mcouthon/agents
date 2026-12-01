@@ -18,7 +18,7 @@ const BANNED = [
 
 const MARKDOWN_ONLY = ["state.json"];
 
-const SKILLS = ["build-phase", "ship", "plan-phase", "session-checkpoint", "phase-review"];
+const SKILLS = ["build-phase", "plan-phase", "session-checkpoint", "phase-review"];
 
 const CODE_SCOPE = [
   { dir: "scripts/lib", ext: /\.js$/ },

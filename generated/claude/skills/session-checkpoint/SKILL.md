@@ -38,7 +38,7 @@ loop seen from outside: `prime` → plan → approve → build → review → ac
 - `plan` or `revise`: `/plan-phase [task_slug]` to plan it
 - `approve`: the owner's approval of the plan is next
 - `build`: `/build-phase [N]` to start building it
-- `commit`: `/ship` to commit
+- `commit`: the Conductor dispatches the Committer
 - `check`: `check_phase` marks it done
 - `land`: `land` pushes the checked phases
 - `close`: task is complete — consider /consolidate-task
