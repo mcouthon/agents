@@ -206,6 +206,27 @@ const headOf = (dir) => git(dir, "rev-parse", "HEAD");
   process.env.PATH = PATH_GH;
 }
 
+// ---------------------------------------------------------------- D3b a failed gh read of a one-PR task is not cached
+{
+  const repo = makeRepo({ policy: "pr" });
+  const t = mkTask(repo, { branch: "wt/d3b-one", checked: true });
+  commitIn(t.wtPath, "o.txt", "o\n", "o");
+  db.appendEvent({ kind: "land", taskId: t.taskId, detail: JSON.stringify({ head: headOf(t.wtPath), branch: "wt/d3b-one", pr_url: "https://example.test/pr/3" }) });
+
+  fs.mkdirSync(path.join(T, "failgh"), { recursive: true });
+  fs.writeFileSync(path.join(T, "failgh", "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.PATH = `${path.join(T, "failgh")}:${ORIG_PATH}`;
+  const failed = landingOf(t.taskDir);
+  process.env.PATH = PATH_GH;
+  check(failed.state === "unresolved" && failed.ghFailed === "gh unavailable", `D3b: no gh reads unresolved and flags ghFailed (${JSON.stringify(failed)})`);
+
+  setGh("[]");
+  clearLogs();
+  const retried = landingOf(t.taskDir);
+  check(retried.state === "unlanded" && !retried.ghFailed && ghLines().length > 0,
+    `D3b: the failed read is retried once gh is back (${JSON.stringify(retried)}, ${ghLines().length} gh)`);
+}
+
 // ---------------------------------------------------------------- D4 rebase: same patches, new SHAs
 {
   const repo = makeRepo({ policy: "direct" });

@@ -776,6 +776,26 @@ const ghAsked = () => /pr (view|list)/.test(ghLog());
   check(last.move === "close", `open PR: once B merges too the advice is close (${last.move}: ${last.advice})`);
 }
 
+// A one-PR task: drive while its PR is open, land when a fix is committed, close once it merges.
+{
+  const fx = fixture();
+  policyFor(fx, "pr");
+  taskLib.checkPhase({ taskDir: fx.taskDir, phaseId: 1 });
+  check(adviceOf(fx).move === "land", "one PR: before the first land the advice is land");
+  const first = landNow(fx);
+  const open = adviceOf(fx);
+  check(!first.err && open.move === "drive" && open.advice.includes("https://example.test/pr/1"),
+    `one PR: after the land opens the PR the advice is drive (${first.err && first.err.message.split("\n")[0]}; ${open.move}: ${open.advice})`);
+  commitLines(fx, "fix.txt", 1);
+  check(adviceOf(fx).move === "land", "one PR: a fix committed on the branch says land");
+  const again = landNow(fx);
+  check(!again.err && adviceOf(fx).move === "drive", `one PR: once the fix is pushed the advice is drive again (${again.err && again.err.message.split("\n")[0]})`);
+  squashMerge(fx, "task-branch", { deleteBranch: true });
+  fetchWt(fx);
+  const merged = adviceOf(fx);
+  check(merged.move === "close", `one PR: once the PR is squash-merged the advice is close (${merged.move}: ${merged.advice})`);
+}
+
 {
   const fx = fixture({ commitInWorktree: false, phases: twoGroups });
   policyFor(fx, "pr");

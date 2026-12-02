@@ -26,6 +26,19 @@ function stackEnd(f, out, warnings) {
   return out("drive", `Every phase is landed; drive the open PRs to ready (${open}); ${end}.`);
 }
 
+/**
+ * The end of a one-PR task whose phases are all checked, from `facts.pr`: close once its PR is
+ * merged, land when the branch holds commits its pushed copy lacks (or the copy does not read),
+ * else drive the open PR.
+ */
+function prEnd(f, out, warnings) {
+  const { url, landed, ahead, ghFailed } = f.pr;
+  if (landed) return out("close", "Every phase is checked and its PR is merged; close the task.");
+  if (ahead !== 0) return out("land", "Every phase is checked; land the task (push the new commits to its PR).");
+  if (ghFailed) warnings.push(`could not ask GitHub whether the PR merged (${ghFailed}); a merged one reads as open`);
+  return out("drive", `Every phase is landed; drive the open PR to ready (${url}); the task closes once it is merged.`);
+}
+
 function isCheckedPhase(p, decisions) {
   return p.checked === true || decisions.some((d) => d.phase_id === p.id && d.choice === "skip");
 }
@@ -88,6 +101,7 @@ function advise(task, facts) {
   }
   if (checked.length === phases.length) {
     if (f.stack) return stackEnd(f, out, warnings);
+    if (f.pr) return prEnd(f, out, warnings);
     return unlanded > 0
       ? out("land", "Every phase is checked; land the task.")
       : out("close", "Every phase is checked and landed; close the task.");
@@ -176,6 +190,28 @@ function stackFactsFor(row, task, context, askGh) {
   return { stack, reviewBase, prs: prs.length > 0 ? prs : null };
 }
 
+/**
+ * What a one-PR pr task adds to the facts: `pr`, once every phase is checked and its last land
+ * opened one PR from the task branch (`url`, whether it merged, the commits the local branch holds
+ * beyond its pushed copy, and why GitHub could not be asked). Null for any other task.
+ */
+function prFactsFor(row, task, context, askGh) {
+  if (!row || !context || context.policy !== "pr" || !context.gitCtx || !require("./derive").allChecked(task)) return null;
+  const derive = require("./derive");
+  const lastLand = require("./db").lastLandEvent(row.id);
+  if (!lastLand || !lastLand.pr_url || !lastLand.branch || (lastLand.layers || []).length > 0) return null;
+  const landing = derive.landingOfTask(row, task, { askGh });
+  const local = derive.refSha(context.gitCtx, `refs/heads/${lastLand.branch}`);
+  const pushed = derive.refSha(context.gitCtx, `refs/remotes/origin/${lastLand.branch}`);
+  const unreadable = landing && landing.state === "unresolved" && ["timeout", "gh unavailable"].includes(landing.reason);
+  return {
+    url: lastLand.pr_url,
+    landed: Boolean(landing) && landing.state === "landed",
+    ahead: local && pushed ? derive.unlandedOf(context.tree, local, pushed) : null,
+    ghFailed: unreadable ? landing.reason : null,
+  };
+}
+
 /** The shas of the layer refs the newest land recorded (merged ones included); they hold commits a restack took off HEAD. */
 function layerTips(gitCtx, taskId) {
   const db = require("./db");
@@ -211,6 +247,8 @@ function checkedPhaseCommits(row, task, context, phases, decisions, revs) {
  * @param {object} task
  * @param {{mainRoot?: string, boundSessions?: number, askGh?: boolean}} [ctx] - `askGh` lets a stacked
  *   task's landing ask GitHub whether its PRs merged: set by the one-task callers, never by a listing.
+ *   A one-PR task's landing always asks GitHub; `askGh` there only keys the cached landing, so the facts
+ *   reuse the entry the caller's own status read made.
  *   `boundSessions`
  *   is the live bound-session count the roster already holds; without it the
  *   count is read from the sessions table here.
@@ -304,6 +342,7 @@ function factsFor(taskDir, task, ctx = {}) {
 
   return {
     ...stackFactsFor(row, task, context, Boolean(ctx.askGh)),
+    pr: prFactsFor(row, task, context, Boolean(ctx.askGh)),
     planMtime, planFiles, planCounts, planHash, decisions, commitsInstant, commitsSince, checkedCommits, unlanded,
     lastLandAt, boundSessions, worktree, setup, policy, base: context ? context.base : null,
   };

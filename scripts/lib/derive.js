@@ -512,6 +512,15 @@ function patchIdOf(tree, args) {
 }
 
 /**
+ * `{ ghFailed }` for a one-PR task whose GitHub read failed, so the landing is not cached and the
+ * next read asks again; empty otherwise, where a stored failure is the documented offline answer.
+ */
+function ghFailedOf(landEvent, reason) {
+  const onePr = landEvent && landEvent.pr_url && !(landEvent.layers || []).length;
+  return onePr ? { ghFailed: reason } : {};
+}
+
+/**
  * The landing of an all-checked task, shown or unresolved. A task whose last land
  * recorded stacked layers is decided by the stack alone (proof `stack`). Otherwise, in order:
  * the push proof alone first, then the branch (a ref that reads), then the
@@ -534,8 +543,8 @@ function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh }) 
       if (ctx.policy !== "direct") {
         const gh = ghOnce(tree, ["pr", "list", "--head", branch.branch, "--state", "merged", "--limit", "20",
           "--json", "number,url,mergedAt,headRefOid"]);
-        if (gh.timeout) return { state: "unresolved", reason: "timeout" };
-        if (gh.unavailable) return { state: "unresolved", reason: "gh unavailable" };
+        if (gh.timeout) return { state: "unresolved", reason: "timeout", ...ghFailedOf(landEvent, "timeout") };
+        if (gh.unavailable) return { state: "unresolved", reason: "gh unavailable", ...ghFailedOf(landEvent, "gh unavailable") };
         if (!gh.missing && gh.out) {
           let merged = null;
           try { merged = JSON.parse(gh.out); } catch { merged = null; }

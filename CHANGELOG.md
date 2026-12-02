@@ -163,6 +163,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   owner's word.
 
 ### Changed
+
+- **A pr task with one PR reads `drive` while its PR is open**, as a stacked task does. It said `land` from the first land on, because the engine counted commits ahead of base, which a PR branch always has, and a land on an open PR changed nothing while a land after a squash merge opened a fresh PR. Now it says `land` only when the branch holds commits its pushed copy lacks, and `close` once the PR is merged.
+
 - **A pr land no longer sets the pushed branch's upstream.** `land` pushed with `-u`, which wrote `branch.<b>.remote` and `.merge` into the git config that every worktree of a repo shares, and Claude Code's `/steward` watch ends on any change to git's settings, so a land in one worktree ended a watch in another. Nothing in the framework reads the upstream, and `gh pr view` still finds the branch's PR. Branches pushed earlier keep theirs. A start's best-effort cleanup of spent local task branches now also deletes a branch whose tip origin already holds, so a squash-merged PR's branch still goes without an upstream.
 
 - **The Conductor template declares `permissionMode: auto`**, the mode its sessions already run in; the `plan` value never took effect and would have held doc work and forced its subagents into plan mode.

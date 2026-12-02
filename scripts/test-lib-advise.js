@@ -545,5 +545,19 @@ check(failures.i7.length === 0, `I7: all checked means land or close (${failures
   check(linked.move === "drive" && /merges the whole stack from its top PR \(https:\/\/example\.test\/pr\/B\)/.test(linked.advice), `stack: on a linked stack a merged lower PR needs no restack land, the owner merges from the top PR (${linked.move}: ${linked.advice})`);
 }
 
+// A one-PR task whose phases are all checked: the advice follows its PR.
+{
+  const done = { phases: [{ id: 1, name: "One", checked: true, checked_at: AFTER }] };
+  const pr = (over) => ({ policy: "pr", base: "main", unlanded: 3, pr: { url: "https://example.test/pr/9", landed: false, ahead: 0, ghFailed: null, ...over } });
+  const open = advise(done, pr({}));
+  check(open.move === "drive" && open.advice.includes("https://example.test/pr/9"), `one PR: an open PR with nothing new says drive, naming it, even with commits beyond base (${open.move}: ${open.advice})`);
+  check(advise(done, pr({ ahead: 2 })).move === "land", "one PR: commits the pushed branch lacks say land");
+  check(advise(done, pr({ ahead: null })).move === "land", "one PR: an unreadable pushed branch keeps today's land");
+  check(advise(done, pr({ landed: true })).move === "close", "one PR: a merged PR says close, whatever unlanded counts");
+  const unknown = advise(done, pr({ ghFailed: "timeout" }));
+  check(unknown.move === "drive" && unknown.warnings.some((w) => /timeout/.test(w)), "one PR: a gh failure reads as not merged: drive, with a warning");
+  check(advise(done, { policy: "pr", base: "main", unlanded: 3 }).move === "land", "one PR: before the first land there is no PR fact, so it lands");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);
