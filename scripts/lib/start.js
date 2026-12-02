@@ -430,7 +430,7 @@ function pullBase(key, base, descs, taskBranch = null) {
     process.stderr.write(`switched to ${base} (${onDesc} is fully landed)\n`);
     const taskMatch = branch.match(/^(?:wt|t)\/(\d{3}-.+)$/);
     if (taskMatch && branch.startsWith("t/")) {
-      run("branch", "-d", branch); // best effort: git declines a merge it cannot prove
+      require("./worktree").deleteSpentBranch(key.main_root, branch); // best effort: kept when neither git nor origin proves the work landed
     }
   }
   const behind = Number(run("rev-list", "--count", `${base}..origin/${base}`).stdout.trim());

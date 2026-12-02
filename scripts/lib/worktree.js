@@ -114,6 +114,20 @@ function isMergedIntoBase(repoDir, branch, base) {
     && isAncestor(repoDir, branch, `origin/${base}`);
 }
 
+/**
+ * Best-effort delete of a task branch whose work has landed. git's own `-d` proves
+ * the merge against HEAD; a squash-merged branch has no such ancestry, so a tip that
+ * origin already holds also counts — the work is safe there.
+ */
+function deleteSpentBranch(repoDir, branch) {
+  try { git(repoDir, ["branch", "-d", branch]); return true; } catch {}
+  try {
+    if (!git(repoDir, ["branch", "-r", "--contains", branch, "--list", "origin/*"])) return false;
+    git(repoDir, ["branch", "-D", branch]);
+    return true;
+  } catch { return false; }
+}
+
 function parseWorktrees(repoDir) {
   const out = git(repoDir, ["worktree", "list", "--porcelain"]);
   const wts = [];
@@ -862,7 +876,7 @@ function sweepStale(mainRoot, live) {
         git(mainRoot, ["worktree", "remove", wt.path]);
         writeRemovalReceipt(key, wt.path, branch, "a start's sweep");
         swept.push({ path: wt.path, branch, ...(teardown ? { teardown } : {}) });
-        try { git(mainRoot, ["branch", "-d", branch]); } catch {}
+        deleteSpentBranch(mainRoot, branch);
         deleteLayerRefs(mainRoot, layerRefs);
       } catch (err) {
         warnings.push(`could not remove ${wt.path}: ${err.message}`);
@@ -1025,6 +1039,7 @@ module.exports = {
   copyEnvFiles,
   linkTaskFolder,
   remove,
+  deleteSpentBranch,
   list,
   reap,
   reapLine,

@@ -87,7 +87,7 @@ function fixture({ approvals, phases, commitInWorktree = true, taskBranch = fals
   const created = taskLib.createTask({ repo: key, title: `T${n}`, slug: `t${n}`, session_id: "s", phases: phases || [{ id: 1, name: "One" }] });
   const taskId = db.taskIdOf(created.task_dir);
   const branch = taskBranch ? `wt/${path.basename(created.task_dir)}` : "task-branch";
-  git(main, "worktree", "add", "-q", "-b", branch, wt, "origin/main");
+  git(main, "worktree", "add", "-q", "--no-track", "-b", branch, wt, "origin/main");
   if (commitInWorktree) {
     fs.writeFileSync(path.join(wt, "feature.txt"), "f\n");
     git(wt, "add", ".");
@@ -256,6 +256,18 @@ const policyFor = (fx, value) => setPolicy({ [fx.key.main_root]: value });
   check(git(fx.origin, "rev-parse", "main") === git(fx.main, "rev-parse", "origin/main"), "base on origin is untouched");
 }
 
+// A pr land writes no git config: the pushed branch carries no upstream, so a land never
+// changes the settings every worktree of the repo shares.
+const branchConfig = (fx) => attempt(() => git(fx.main, "config", "--get-regexp", "^branch\\.task-branch"));
+{
+  const fx = fixture();
+  policyFor(fx, "pr");
+  const r = attempt(() => land({ taskDir: fx.taskDir, projectDir: fx.main, checks: ["true"] }));
+  const config = branchConfig(fx);
+  check(!r.err && config.err && config.err.status === 1,
+    `a pr land leaves no branch.task-branch.* config (${r.err ? r.err.message : config.result})`);
+}
+
 // An already-open PR for the branch is reused; a merged one is not.
 {
   const open = '{"url":"https://example.test/pr/7","state":"OPEN"}';
@@ -370,6 +382,7 @@ const originHas = (fx, ancestor, ref) => attempt(() => git(fx.origin, "merge-bas
   check(!third.err && /pr create --base task-branch\.A --head task-branch\.B /.test(ghLog()), `stacked: the next group's PR is based on the group below (${third.err && third.err.message})`);
   check(originRef(fx, "task-branch.A") === groupATip && originRef(fx, "task-branch") === "" && originRef(fx, "task-branch.B") === git(fx.wt, "rev-parse", "HEAD"),
     "stacked: the lower layer stays put, the upper one is pushed, the task branch never is");
+  check(branchConfig(fx).err && branchConfig(fx).err.status === 1, "stacked: the layer pushes leave no branch.task-branch.* config");
   check(third.result && third.result.layers && third.result.layers.map((l) => l.group).join() === "A,B" && third.result.layers[1].base === "task-branch.A", "stacked: the result names the layers, A then B");
 }
 

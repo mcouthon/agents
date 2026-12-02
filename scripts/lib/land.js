@@ -137,8 +137,9 @@ function refusePush(r) {
   throw refusal("non_fast_forward", `Push rejected: ${r.err}`, "land again (it fetches and rebases first)");
 }
 
+// No -u: git config is shared by every worktree, and a settings change ends a /steward watch there.
 function pushBranch(tree, ...branches) {
-  const pushed = git(tree, ["push", "--force-with-lease", "-u", "origin", ...branches], 60000);
+  const pushed = git(tree, ["push", "--force-with-lease", "origin", ...branches], 60000);
   if (!pushed.ok) refusePush(pushed);
 }
 

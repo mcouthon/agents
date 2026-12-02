@@ -1236,6 +1236,32 @@ function repoWithOrigin(tag, name) {
   if (savedSessionEnv === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = savedSessionEnv;
 }
 
+// --- deleteSpentBranch: a branch whose tip is on origin goes even without an upstream ---
+
+{
+  const originDir = path.join(baseDir, "spent-origin.git");
+  const clone = path.join(baseDir, "spent-clone");
+  git(baseDir, ["init", "--bare", "-q", originDir]);
+  git(baseDir, ["clone", "-q", originDir, clone]);
+  commit(clone, "root");
+  git(clone, ["branch", "-M", "main"]);
+  git(clone, ["push", "-q", "origin", "main"]);
+  git(clone, ["checkout", "-q", "-b", "t/pushed"]);
+  commit(clone, "pushed work");
+  git(clone, ["push", "-q", "origin", "t/pushed"]);
+  git(clone, ["checkout", "-q", "-b", "t/local-only", "main"]);
+  commit(clone, "local work");
+  git(clone, ["checkout", "-q", "main"]);
+  const hasRef = (b) => spawnSync("git", ["-C", clone, "rev-parse", "--verify", "--quiet", b]).status === 0;
+  const pushedGone = wt.deleteSpentBranch(clone, "t/pushed");
+  const localKept = wt.deleteSpentBranch(clone, "t/local-only");
+  check(pushedGone && !hasRef("t/pushed"), "deleteSpentBranch: a branch whose tip is on origin is deleted without an upstream");
+  check(!localKept && hasRef("t/local-only"), "deleteSpentBranch: a branch with unpushed work is kept");
+  let missing;
+  try { missing = wt.deleteSpentBranch(clone, "t/no-such-branch"); } catch { missing = "threw"; }
+  check(missing === false, "deleteSpentBranch: a missing branch returns false instead of throwing");
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.on("exit", () => fs.rmSync(BASE, { recursive: true, force: true }));
 process.exit(failed > 0 ? 1 : 0);
