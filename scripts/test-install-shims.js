@@ -319,7 +319,7 @@ function makeHelperFixture() {
   seedDeps(home);
   const r = installSh(home, [], repo, tasks);
   check(r.status === 0, `SH4: install.sh on the real repo exits 0 (${r.status})`);
-  for (const name of ["pane-send", "task-probe"]) {
+  for (const name of ["pane-send", "task-probe", "status-feed"]) {
     const dest = path.join(home, ".local/bin", name);
     const st = exists(dest) ? fs.lstatSync(dest) : null;
     check(st !== null && !st.isSymbolicLink() && st.isFile() && fs.readFileSync(dest, "utf8").includes("agents-helper-shim"),

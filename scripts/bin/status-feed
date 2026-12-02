@@ -1,0 +1,564 @@
+#!/usr/bin/env node
+"use strict";
+
+// status-feed — the one validating writer of the coordinator's status.json and
+// its staleness checker. The file is derived judgement (where a task stands, on
+// plan or not, what it waits on, each project's direction, what landed); it
+// never holds an engine fact. One command changes the file under a named lock
+// beside it, through a tmp file and a rename. A refusal exits 2, names the
+// field and leaves the file byte for byte unchanged. `--help` is the contract.
+//
+// The engine is read-only here: a missing or empty database is never created,
+// and an engine that cannot be read means "unavailable" — rows are then kept,
+// never pruned, and --check says feed=unchecked.
+
+const fs = require("fs");
+const path = require("path");
+const { withNamedLock } = require("../lib/lock");
+
+const FEED_FILE = "status.json";
+const INVALID_FILE = "status.invalid.json";
+const LOCK_FILE = ".status-feed.lock";
+/** Pav's v1 settles the week start; 0 is Sunday. */
+const WEEK_START_DAY = 0;
+const MAX_FILE_BYTES = 256 * 1024;
+const MAX_PRS = 20;
+const CAPS = { headline: 200, trajectory: 240, state_note: 160, note: 160, next: 160, where: 200, line: 200 };
+const ENUMS = {
+  on_plan: ["yes", "drifting", "stalled", "blocked", "n_a"],
+  waiting_on: ["owner", "own_agents", "reviewer", "nothing", "other"],
+  state: ["on_plan", "drifting", "stalled", "quiet"],
+};
+const COMMANDS = {
+  task: {
+    synopsis: "task <task-dir> --where L --on-plan E --waiting-on E [--note L] [--next L] [--pr N]...",
+    summary: "Replace one task's row (note, next and prs are not carried over). Repo, number and dir come from the engine.",
+    positionals: 1, required: ["where", "on-plan", "waiting-on"], optional: ["note", "next"], repeatable: ["pr"],
+  },
+  keep: {
+    synopsis: "keep <task-dir>...",
+    summary: "The judgement still holds: stamp as_of again. Refuses, writing nothing, if a named row is absent.",
+    positionals: "many", required: [], optional: [], repeatable: [],
+  },
+  drop: {
+    synopsis: "drop <task-dir>...",
+    summary: "Remove rows. A row already absent is printed as absent=<dir>, not an error.",
+    positionals: "many", required: [], optional: [], repeatable: [],
+  },
+  track: {
+    synopsis: "track <repo> --trajectory L --state E [--note L]",
+    summary: "Set one project's direction (the note is not carried over).",
+    positionals: 1, required: ["trajectory", "state"], optional: ["note"], repeatable: [],
+  },
+  landed: {
+    synopsis: "landed <repo> <pr-number|sha> --line L",
+    summary: "Upsert the user-facing line for something that landed.",
+    positionals: 2, required: ["line"], optional: [], repeatable: [],
+  },
+  headline: {
+    synopsis: "headline <line>",
+    summary: "Set the week in one line.",
+    positionals: 1, required: [], optional: [], repeatable: [],
+  },
+  show: {
+    synopsis: "show",
+    summary: "Print the headline, one line per track and one per row (read-only).",
+    positionals: 0, required: [], optional: [], repeatable: [],
+  },
+};
+
+class Refusal extends Error {
+  constructor(field, message) {
+    super(`${field}: ${message}`);
+  }
+}
+
+function refuse(field, message) {
+  throw new Refusal(field, message);
+}
+
+function usage() {
+  const commands = Object.values(COMMANDS).map((c) => `  status-feed <coordinator-dir> ${c.synopsis}\n      ${c.summary}`);
+  const caps = Object.entries(CAPS).map(([field, cap]) => `${field} ${cap}`).join(", ");
+  const enums = Object.entries(ENUMS).map(([field, values]) => `  ${field}: ${values.join("|")}`);
+  return [
+    "status-feed — the checked writer of the coordinator's status.json, and its staleness checker",
+    "",
+    "Commands (each writes <coordinator-dir>/status.json under .status-feed.lock):",
+    ...commands,
+    "  status-feed <coordinator-dir> --check",
+    "      Read-only: feed=fresh, or stale=<dir> / unknown=<dir> per row; feed=missing, feed=invalid or feed=unchecked.",
+    "",
+    "<repo> is a repo key: three or more /-separated segments of [A-Za-z0-9._-], as in github.com/org/name.",
+    "--pr is a positive integer, repeatable, at most 20. A 1-6 digit <pr-number> is a PR; 7-40 hex characters are a commit sha.",
+    `Text values are trimmed, non-empty, free of control characters (newlines, tabs); caps in characters: ${caps}.`,
+    "state_note is the track's --note.",
+    "Enums:",
+    ...enums,
+    "",
+    "Success prints wrote=<command>, then reset=invalid-file, absent=<dir> and pruned=<kind>:<id> lines when they apply.",
+    "Pruning needs engine evidence: a row of a closed task goes once its as_of is before this week; landed lines after",
+    "a week more; a track with nothing in it and an old as_of. An unreadable engine prunes nothing.",
+    "An unreadable or non-v1 status.json is moved to status.invalid.json and the write continues on an empty feed.",
+    "Exit codes: 0 done; 2 refusal (stderr: status-feed: <field>: <reason>; the file is unchanged); 1 other failure.",
+    "Env: STATUS_FEED_NOW (ISO instant) replaces the clock.",
+  ].join("\n");
+}
+
+// ---------------------------------------------------------------- arguments
+
+function splitArgs(tokens, spec) {
+  const known = [...spec.required, ...spec.optional, ...spec.repeatable];
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token.startsWith("--")) {
+      positionals.push(token);
+      continue;
+    }
+    const name = token.slice(2);
+    if (!known.includes(name)) refuse(token, "unknown flag");
+    if (i + 1 >= tokens.length) refuse(token, "needs a value");
+    const value = tokens[++i];
+    if (spec.repeatable.includes(name)) (flags[name] = flags[name] || []).push(value);
+    else if (name in flags) refuse(token, "given twice");
+    else flags[name] = value;
+  }
+  return { positionals, flags };
+}
+
+const fieldOf = (flagName) => flagName.replace("-", "_");
+
+function parseArgs(argv) {
+  const [dir, command, ...rest] = argv;
+  if (!dir || !command) refuse("usage", "expected <coordinator-dir> <command>; see --help");
+  if (command === "--check") {
+    if (rest.length > 0) refuse("--check", "takes no arguments");
+    return { dir, command: "check", positionals: [], flags: {} };
+  }
+  const spec = COMMANDS[command];
+  if (!spec) refuse("command", `unknown command ${JSON.stringify(command)}; see --help`);
+  const { positionals, flags } = splitArgs(rest, spec);
+  for (const name of spec.required) if (!(name in flags)) refuse(fieldOf(name), `is required (--${name})`);
+  const countOk = spec.positionals === "many" ? positionals.length >= 1 : positionals.length === spec.positionals;
+  if (!countOk) refuse("arguments", `${command} takes ${spec.positionals === "many" ? "one or more" : spec.positionals} argument(s), got ${positionals.length}`);
+  return { dir, command, positionals, flags };
+}
+
+// ---------------------------------------------------------------- validators
+
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/;
+const REPO_KEY = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+){2,}$/;
+const PR_NUMBER = /^\d{1,6}$/;
+const COMMIT_SHA = /^[0-9a-f]{7,40}$/;
+const POSITIVE_INTEGER = /^[1-9]\d{0,8}$/;
+
+function textValue(field, raw, cap) {
+  const value = String(raw).trim();
+  if (value === "") refuse(field, "must not be empty");
+  if (CONTROL_CHARACTERS.test(value)) refuse(field, "must not contain control characters (newlines, tabs)");
+  const length = [...value].length;
+  if (length > cap) refuse(field, `is ${length} characters, the cap is ${cap}`);
+  return value;
+}
+
+const optionalText = (field, raw, cap) => (raw === undefined ? undefined : textValue(field, raw, cap));
+
+function enumValue(field, raw) {
+  if (!ENUMS[field].includes(raw)) refuse(field, `must be one of ${ENUMS[field].join("|")}, got ${JSON.stringify(raw)}`);
+  return raw;
+}
+
+function repoKeyValue(field, raw) {
+  if (!REPO_KEY.test(raw)) refuse(field, `must be a repo key like github.com/org/name, got ${JSON.stringify(raw)}`);
+  return raw;
+}
+
+function prRef(repo, number) {
+  return { kind: "pr", repo, number: Number(number) };
+}
+
+function refOf(repo, raw) {
+  if (PR_NUMBER.test(raw) && Number(raw) > 0) return prRef(repo, raw);
+  if (COMMIT_SHA.test(raw)) return { kind: "commit", repo, sha: raw };
+  return refuse("ref", `must be a PR number or a commit sha, got ${JSON.stringify(raw)}`);
+}
+
+function prNumbers(raws) {
+  if (raws.length > MAX_PRS) refuse("pr", `at most ${MAX_PRS}, got ${raws.length}`);
+  for (const raw of raws) if (!POSITIVE_INTEGER.test(raw)) refuse("pr", `must be a positive integer, got ${JSON.stringify(raw)}`);
+  return raws.map(Number);
+}
+
+const refKey = (ref) => (ref.kind === "pr" ? String(ref.number) : ref.sha);
+
+// ---------------------------------------------------------------- the engine
+
+/** The read-only engine view, or null when there is no database to read. */
+function engineFor() {
+  const db = require("../lib/db");
+  try {
+    const dbFile = db.dbPath();
+    if (!dbFile || !fs.existsSync(dbFile) || fs.statSync(dbFile).size === 0) return null;
+  } catch {
+    return null;
+  }
+  const taskLib = require("../lib/task");
+  return {
+    byTaskDir: (taskDir) => taskLib.taskRowOf(taskDir),
+    find: (task) => db.findTask(task.repo, task.dir),
+    recency: (found) => db.intentRecency(found.id),
+  };
+}
+
+function resolveTask(engine, taskDir) {
+  if (!engine) refuse("task-dir", "the engine is unavailable, so the task cannot be resolved");
+  let row;
+  try {
+    row = engine.byTaskDir(taskDir);
+  } catch (err) {
+    refuse("task-dir", `the engine is unavailable (${err.message})`);
+  }
+  if (!row) refuse("task-dir", `the engine does not know a task at ${taskDir}`);
+  return row;
+}
+
+// ---------------------------------------------------------------- the clock
+
+const dayFormat = (tz) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function clock() {
+  const injected = process.env.STATUS_FEED_NOW;
+  const now = injected ? new Date(injected) : new Date();
+  if (Number.isNaN(now.getTime())) refuse("STATUS_FEED_NOW", `is not an ISO instant: ${JSON.stringify(injected)}`);
+  return now;
+}
+
+const localDate = (instant, tz) => dayFormat(tz).format(new Date(instant));
+
+function shiftDay(ymd, days) {
+  const shifted = new Date(`${ymd}T00:00:00Z`);
+  shifted.setUTCDate(shifted.getUTCDate() + days);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function weekStartOf(now, tz) {
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short" }).format(now);
+  const daysIntoWeek = (WEEKDAYS.indexOf(weekday) - WEEK_START_DAY + 7) % 7;
+  return shiftDay(localDate(now, tz), -daysIntoWeek);
+}
+
+function contextFor(engine) {
+  const now = clock();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const weekStart = weekStartOf(now, tz);
+  return { engine, tz, weekStart, landedFloor: shiftDay(weekStart, -7), nowIso: now.toISOString(), lines: [] };
+}
+
+// ---------------------------------------------------------------- the feed
+
+const emptyFeed = () => ({ tracks: [] });
+const rowsOf = (feed) => feed.tracks.flatMap((track) => track.tasks.map((row) => ({ project: track.project, row })));
+
+function projectNameFor(feed, repo) {
+  const parts = repo.split("/");
+  const short = parts[parts.length - 1];
+  return feed.tracks.some((t) => t.project === short) ? parts.slice(-2).join("/") : short;
+}
+
+function trackFor(feed, repo) {
+  const existing = feed.tracks.find((t) => t.repos.includes(repo));
+  if (existing) return existing;
+  const created = { project: projectNameFor(feed, repo), repos: [repo], tasks: [], landed: [] };
+  feed.tracks.push(created);
+  return created;
+}
+
+const rowsNamed = (feed, dir) => rowsOf(feed).filter(({ row }) => row.task.dir === dir).map(({ row }) => row);
+
+function waitingSince(previous, args, nowIso) {
+  if (args.waiting_on === "nothing") return undefined;
+  return previous && previous.waiting_on === args.waiting_on ? previous.waiting_since : nowIso;
+}
+
+function applyTask(feed, args, ctx) {
+  const { row } = args;
+  const track = trackFor(feed, row.repo_key);
+  const previous = track.tasks.find((t) => t.task.dir === row.dir_name);
+  const written = {
+    task: { repo: row.repo_key, number: row.number ?? undefined, dir: row.dir_name },
+    where: args.where,
+    on_plan: args.on_plan,
+    waiting_on: args.waiting_on,
+    waiting_since: waitingSince(previous, args, ctx.nowIso),
+    note: args.note,
+    next: args.next,
+    prs: args.prs.length > 0 ? args.prs.map((n) => prRef(row.repo_key, n)) : undefined,
+    as_of: ctx.nowIso,
+  };
+  track.tasks = [...track.tasks.filter((t) => t !== previous), written];
+  track.as_of = ctx.nowIso;
+  return feed;
+}
+
+function applyKeep(feed, args, ctx) {
+  const absent = args.dirs.filter((dir) => rowsNamed(feed, dir).length === 0);
+  if (absent.length > 0) refuse("task-dir", `no row for ${absent.join(", ")}`);
+  for (const dir of args.dirs) for (const row of rowsNamed(feed, dir)) row.as_of = ctx.nowIso;
+  return feed;
+}
+
+function applyDrop(feed, args, ctx) {
+  for (const dir of args.dirs) {
+    if (rowsNamed(feed, dir).length === 0) ctx.lines.push(`absent=${dir}`);
+  }
+  for (const track of feed.tracks) track.tasks = track.tasks.filter((row) => !args.dirs.includes(row.task.dir));
+  return feed;
+}
+
+function applyTrack(feed, args, ctx) {
+  const track = trackFor(feed, args.repo);
+  track.trajectory = args.trajectory;
+  track.state = args.state;
+  track.state_note = args.state_note;
+  track.as_of = ctx.nowIso;
+  return feed;
+}
+
+function applyLanded(feed, args, ctx) {
+  const track = trackFor(feed, args.ref.repo);
+  const entry = { ref: args.ref, line: args.line, as_of: ctx.nowIso };
+  const others = track.landed.filter((e) => refKey(e.ref) !== refKey(args.ref));
+  track.landed = [...others, entry];
+  track.as_of = ctx.nowIso;
+  return feed;
+}
+
+function applyHeadline(feed, args, ctx) {
+  feed.headline = args.headline;
+  feed.headline_as_of = ctx.nowIso;
+  return feed;
+}
+
+/** Validate a command's arguments into the plain values its applier needs. */
+const ARGS = {
+  task({ positionals: [taskDir], flags }, ctx) {
+    return {
+      where: textValue("where", flags.where, CAPS.where),
+      on_plan: enumValue("on_plan", flags["on-plan"]),
+      waiting_on: enumValue("waiting_on", flags["waiting-on"]),
+      note: optionalText("note", flags.note, CAPS.note),
+      next: optionalText("next", flags.next, CAPS.next),
+      prs: prNumbers(flags.pr || []),
+      row: resolveTask(ctx.engine, path.resolve(taskDir)),
+    };
+  },
+  keep: ({ positionals }) => ({ dirs: positionals.map((p) => path.basename(path.resolve(p))) }),
+  drop: ({ positionals }) => ({ dirs: positionals.map((p) => path.basename(path.resolve(p))) }),
+  track: ({ positionals: [repo], flags }) => ({
+    repo: repoKeyValue("repo", repo),
+    trajectory: textValue("trajectory", flags.trajectory, CAPS.trajectory),
+    state: enumValue("state", flags.state),
+    state_note: optionalText("state_note", flags.note, CAPS.state_note),
+  }),
+  landed: ({ positionals: [repo, ref], flags }) => {
+    const repoValue = repoKeyValue("repo", repo);
+    return { ref: refOf(repoValue, ref), line: textValue("line", flags.line, CAPS.line) };
+  },
+  headline: ({ positionals: [line] }) => ({ headline: textValue("headline", line, CAPS.headline) }),
+};
+
+const APPLIERS = {
+  task: applyTask, keep: applyKeep, drop: applyDrop, track: applyTrack, landed: applyLanded, headline: applyHeadline,
+};
+
+// ---------------------------------------------------------------- pruning and stamping
+
+function dropWhere(items, isGone, nameOf, lines) {
+  return items.filter((item) => {
+    if (!isGone(item)) return true;
+    lines.push(`pruned=${nameOf(item)}`);
+    return false;
+  });
+}
+
+/** Rows of closed tasks from before this week; none when the engine cannot answer. */
+function closedStaleRows(feed, ctx) {
+  const stale = new Set();
+  if (!ctx.engine) return stale;
+  try {
+    for (const { row } of rowsOf(feed)) {
+      if (localDate(row.as_of, ctx.tz) >= ctx.weekStart) continue;
+      const found = ctx.engine.find(row.task);
+      if (found && found.disposition !== "active") stale.add(row);
+    }
+  } catch {
+    stale.clear();
+  }
+  return stale;
+}
+
+function prune(feed, ctx) {
+  const staleRows = closedStaleRows(feed, ctx);
+  for (const track of feed.tracks) {
+    track.tasks = dropWhere(track.tasks, (row) => staleRows.has(row), (row) => `row:${row.task.dir}`, ctx.lines);
+    track.landed = dropWhere(track.landed, (e) => localDate(e.as_of, ctx.tz) < ctx.landedFloor, (e) => `landed:${e.ref.repo}#${refKey(e.ref)}`, ctx.lines);
+  }
+  const emptyAndOld = (t) => t.tasks.length === 0 && t.landed.length === 0 && localDate(t.as_of, ctx.tz) < ctx.weekStart;
+  feed.tracks = dropWhere(feed.tracks, emptyAndOld, (t) => `track:${t.project}`, ctx.lines);
+  return feed;
+}
+
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const numberRank = (row) => (row.task.number === undefined ? Number.MAX_SAFE_INTEGER : row.task.number);
+
+function ordered(tracks) {
+  return tracks
+    .map((t) => ({
+      ...t,
+      tasks: [...t.tasks].sort((a, b) => numberRank(a) - numberRank(b) || compare(a.task.dir, b.task.dir)),
+      landed: [...t.landed].sort((a, b) => compare(b.as_of, a.as_of) || compare(refKey(a.ref), refKey(b.ref))),
+    }))
+    .sort((a, b) => compare(a.project, b.project));
+}
+
+function stamp(feed, ctx) {
+  return {
+    v: 1,
+    written_at: ctx.nowIso,
+    week_start: ctx.weekStart,
+    tz: ctx.tz,
+    headline: feed.headline,
+    headline_as_of: feed.headline_as_of,
+    tracks: ordered(feed.tracks),
+  };
+}
+
+// ---------------------------------------------------------------- the file
+
+const isArray = Array.isArray;
+const isObject = (x) => Boolean(x) && typeof x === "object" && !isArray(x);
+const isInstant = (x) => typeof x === "string" && !Number.isNaN(new Date(x).getTime());
+const isRow = (row) => isObject(row) && isObject(row.task) && typeof row.task.dir === "string"
+  && typeof row.where === "string" && isInstant(row.as_of);
+const isLanded = (entry) => isObject(entry) && isObject(entry.ref) && isInstant(entry.as_of);
+const isTrack = (t) => isObject(t) && typeof t.project === "string" && isInstant(t.as_of)
+  && isArray(t.repos) && isArray(t.tasks) && t.tasks.every(isRow)
+  && isArray(t.landed) && t.landed.every(isLanded);
+const looksLikeFeed = (feed) => isObject(feed) && feed.v === 1 && isArray(feed.tracks) && feed.tracks.every(isTrack);
+
+/** `{state: "missing"}`, `{state: "invalid"}` or `{state: "ok", feed}`. */
+function readFeed(dir) {
+  const file = path.join(dir, FEED_FILE);
+  if (!fs.existsSync(file)) return { state: "missing" };
+  try {
+    const feed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return looksLikeFeed(feed) ? { state: "ok", feed } : { state: "invalid" };
+  } catch {
+    return { state: "invalid" };
+  }
+}
+
+function writeFeed(dir, feed, replacingInvalid) {
+  const text = `${JSON.stringify(feed, null, 2)}\n`;
+  const size = Buffer.byteLength(text);
+  if (size > MAX_FILE_BYTES) refuse("file size", `the write would make status.json ${size} bytes, the cap is ${MAX_FILE_BYTES}`);
+  const file = path.join(dir, FEED_FILE);
+  const tmp = `${file}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, text);
+    if (replacingInvalid) fs.renameSync(file, path.join(dir, INVALID_FILE));
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------- commands
+
+const holder = () => ({ session_id: `pid-${process.pid}`, pid: process.pid });
+
+function runWrite(dir, parsed) {
+  const ctx = contextFor(engineFor());
+  const args = ARGS[parsed.command](parsed, ctx);
+  return withNamedLock(path.join(dir, LOCK_FILE), holder(), () => {
+    const loaded = readFeed(dir);
+    const replacingInvalid = loaded.state === "invalid";
+    const lines = [`wrote=${parsed.command}`];
+    if (replacingInvalid) lines.push("reset=invalid-file");
+    ctx.lines = lines;
+    const applied = APPLIERS[parsed.command](loaded.state === "ok" ? loaded.feed : emptyFeed(), args, ctx);
+    writeFeed(dir, stamp(prune(applied, ctx), ctx), replacingInvalid);
+    return lines;
+  });
+}
+
+function showRow({ project, row }, tz) {
+  const since = row.waiting_since ? ` since ${localDate(row.waiting_since, tz)}` : "";
+  const prs = row.prs ? ` | prs: ${row.prs.map((r) => `#${r.number}`).join(",")}` : "";
+  const note = row.note ? ` | note: ${row.note}` : "";
+  const next = row.next ? ` | next: ${row.next}` : "";
+  return `${project}/${row.task.dir}: ${row.where} | on_plan=${row.on_plan} waiting_on=${row.waiting_on}${since}${note}${next}${prs} (as_of ${row.as_of})`;
+}
+
+function showTrack(track) {
+  if (!track.trajectory) return `track ${track.project}`;
+  return `track ${track.project} [${track.state}]: ${track.trajectory}`;
+}
+
+function runShow(dir) {
+  const loaded = readFeed(dir);
+  if (loaded.state !== "ok") return [`feed=${loaded.state}`];
+  const { feed } = loaded;
+  const tz = feed.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return [
+    ...(feed.headline ? [`headline: ${feed.headline}`] : []),
+    ...feed.tracks.map(showTrack),
+    ...rowsOf(feed).map((entry) => showRow(entry, tz)),
+  ];
+}
+
+function rowVerdict({ row }, engine) {
+  const found = engine.find(row.task);
+  if (!found) return `unknown=${row.task.dir}`;
+  const { at } = engine.recency(found);
+  return at && new Date(at) > new Date(row.as_of) ? `stale=${row.task.dir}` : null;
+}
+
+function runCheck(dir) {
+  const loaded = readFeed(dir);
+  if (loaded.state !== "ok") return [`feed=${loaded.state}`];
+  const engine = engineFor();
+  if (!engine) return ["feed=unchecked"];
+  try {
+    const verdicts = rowsOf(loaded.feed).map((entry) => rowVerdict(entry, engine)).filter(Boolean);
+    return verdicts.length > 0 ? verdicts : ["feed=fresh"];
+  } catch {
+    return ["feed=unchecked"];
+  }
+}
+
+function run(argv) {
+  if (argv.includes("--help") || argv.includes("-h")) return [usage()];
+  const parsed = parseArgs(argv);
+  const stat = fs.statSync(parsed.dir, { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory()) refuse("coordinator-dir", `${parsed.dir} is not a directory`);
+  if (parsed.command === "show") return runShow(parsed.dir);
+  if (parsed.command === "check") return runCheck(parsed.dir);
+  return runWrite(parsed.dir, parsed);
+}
+
+function main(argv) {
+  try {
+    const lines = run(argv);
+    if (lines.length > 0) process.stdout.write(`${lines.join("\n")}\n`);
+  } catch (err) {
+    process.stderr.write(`status-feed: ${err.message}\n`);
+    process.exit(err instanceof Refusal ? 2 : 1);
+  }
+}
+
+if (require.main === module) main(process.argv.slice(2));
