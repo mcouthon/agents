@@ -987,5 +987,49 @@ const answers = (...replies) => { const asked = []; const ask = (q, choices) => 
 }
 
 for (const c of children) { try { process.kill(-c.pid); } catch {} }
+// ST30s: `--no-setup` (and repos[key].setup_on_start: false) — the start launches
+// no bootstrap and no pane, writes no marker, reports setup.state "skipped"
+// with setup_mux null; a later plain start keeps the choice; `a setup run`
+// still bootstraps by hand.
+{
+  const f = fixture("st30s");
+  const setRepos = (entry) => {
+    const cfg = JSON.parse(fs.readFileSync(process.env.AGENTS_CONFIG_PATH, "utf8"));
+    cfg.repos = { [f.key.key]: entry };
+    fs.writeFileSync(process.env.AGENTS_CONFIG_PATH, JSON.stringify(cfg));
+  };
+  setRepos({ setup: "true", teardown: "true" });
+  const runs0 = setupPaneRuns().length;
+  const r = cliJson(["start", "001", "--worktree", "--no-setup", "--no-attach"]);
+  const wt = r.data && r.data.worktree;
+  const gd = wt && gitdirOf(wt);
+  check(r.status === 0, `ST30s: a --no-setup start succeeds (${r.status}: ${r.err.trim().slice(-200)})`);
+  check(setupPaneRuns().length === runs0, "ST30s: no setup pane is launched");
+  check(r.data && r.data.setup && r.data.setup.state === "skipped" && !r.data.setup.pane,
+    `ST30s: the JSON setup key says skipped, no pane (${JSON.stringify(r.data && r.data.setup)})`);
+  check(r.data && r.data.setup_mux === null, "ST30s: setup_mux is null");
+  check(gd && !fs.existsSync(path.join(gd, "setup-complete")), "ST30s: no marker is written");
+  const st = cliJson(["setup", "status", wt]);
+  check(st.data && st.data.state === "skipped", `ST30s: a setup status says skipped (${JSON.stringify(st.data && st.data.state)})`);
+
+  const r2 = cliJson(["start", "001", "--worktree", "--no-attach"]);
+  check(r2.status === 0 && setupPaneRuns().length === runs0 && r2.data && r2.data.setup && r2.data.setup.state === "skipped",
+    `ST30s: a later plain start keeps the skip (${r2.status}: ${JSON.stringify(r2.data && r2.data.setup)})`);
+
+  const run = cli(["setup", "run", wt]);
+  const after = cliJson(["setup", "status", wt]);
+  check(run.status === 0 && after.data && after.data.state === "complete" && fs.existsSync(path.join(gd, "setup-complete")),
+    `ST30s: a setup run still bootstraps a skipped worktree (${run.status}: ${run.err.trim().slice(-200)})`);
+
+  setRepos({ setup: "true", teardown: "true", setup_on_start: false });
+  const r3 = cliJson(["start", "002", "--worktree", "--no-attach"]);
+  check(r3.status === 0 && setupPaneRuns().length === runs0 && r3.data && r3.data.setup && r3.data.setup.state === "skipped",
+    `ST30s: setup_on_start false skips by default (${r3.status}: ${JSON.stringify(r3.data && r3.data.setup)})`);
+
+  setRepos({ teardown: "true" });
+  const r4 = cliJson(["start", "002", "--worktree", "--no-setup", "--no-attach"]);
+  check(r4.status === 0 && !(r4.data && "setup" in r4.data), "ST30s: --no-setup with no setup configured carries no setup key");
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail > 0 ? 1 : 0);

@@ -447,7 +447,12 @@ changes at the git layer.
   its worktree bootstrapped in the background at creation — the session opens
   immediately while the install streams in a pane (PAV's in the workspace
   when configured, the engine's own `Setup-<id8>` zmx session otherwise) —
-  the details are in the Setup/teardown bullet below.
+  the details are in the Setup/teardown bullet below. `a start --no-setup`
+  (or `repos[origin].setup_on_start: false`) skips it: no pane, no env wait,
+  no marker, and the start's JSON says `setup: {state: "skipped", marker, log}`
+  with `setup_mux` null. The skip is recorded in the worktree's `setup.json`
+  and sticks — a later plain `a start` does not launch the bootstrap; `a setup
+  run <worktree>` does it by hand. Teardown still runs at removal.
 - **`.env*` copies:** creation and every later attach (`a start`, `a resume`)
   copy the main checkout's untracked root-level `.env*` files into the
   worktree, skipping names already present; a worktree rebuilt by raw git

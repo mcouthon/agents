@@ -679,6 +679,7 @@ function main() {
         const budget = getArg(args, "--timeout");
         const r = require("../lib/setup").wait(wt, budget === undefined ? undefined : Number(budget));
         if (r.state === "complete") { console.log("worktree setup complete"); break; }
+        if (r.state === "skipped") { console.log("worktree setup skipped (run it by hand: a setup run " + wt + ")"); break; }
         if (r.state === "failed") {
           const code = r.exit_code === null ? "did not complete" : `exit ${r.exit_code}`;
           process.stderr.write(`worktree setup failed (${code}${r.error ? `: ${r.error}` : ""})\n${r.tail || ""}\nRemedy: fix it by hand in the worktree, then \`a setup run ${wt}\` (or \`a start\` again)\n`);
@@ -1094,7 +1095,7 @@ const COMMANDS = [
     f: [["<task>", false, "", "number, NNN-slug or slug: show that task"], ["--all", false, "", "every active task: done, stale and gone-checkout ones too"], ["--repo", false, "<path>", "limit to the repo containing <path>"], ["--json", false, "", "roster JSON: { data_version, tasks (task_status, phases_checked, phases_total, current_phase, advice, landing, live, resumable), sessions (origin, main_root), repos, ended_sessions }"]],
     ex: "a ls --json" },
   { g: "start", c: null, d: "Open a Conductor (default), Courier or Coordinator session on a task, in zmx; new tasks and worktrees on request; a start on the main checkout needs a clean tree: it switches a fully-landed branch back to the base, then fast-forwards on a fresh fetch — a dirty tree or an unlanded branch refuses; a pr-policy main checkout cuts the task's own branch (t/<NNN-slug>) before the run, so a land has its PR branch; a worktree start cuts from origin's tip and refuses when its fetch fails. A Coordinator start submits the seat's first move itself: one line through pane-send once the pane's input box shows — never fatal, never retried.",
-    f: [["<task>", false, "", "number, NNN-slug or slug of an open task"], ["--title", false, "<text>", "create a task with this title"], ["--conductor", false, "", "run the Conductor (default)"], ["--courier", false, "", "run the Courier (new tasks are fast and minor)"], ["--coordinator", false, "", "run the Coordinator (the roster's coordinator)"], ["--worktree", false, "", "use the task's worktree, creating it if needed"], ["--here", false, "", "use the main checkout even when a session runs there"], ["--repo", false, "<path>", "repo containing <path> (default: cwd)"], ["--no-attach", false, "", "start detached"], ["--json", false, "", "print the session as JSON (implies --no-attach)"], ["-- <args>", false, "", "passed on to the agent"]],
+    f: [["<task>", false, "", "number, NNN-slug or slug of an open task"], ["--title", false, "<text>", "create a task with this title"], ["--conductor", false, "", "run the Conductor (default)"], ["--courier", false, "", "run the Courier (new tasks are fast and minor)"], ["--coordinator", false, "", "run the Coordinator (the roster's coordinator)"], ["--worktree", false, "", "use the task's worktree, creating it if needed"], ["--here", false, "", "use the main checkout even when a session runs there"], ["--repo", false, "<path>", "repo containing <path> (default: cwd)"], ["--no-attach", false, "", "start detached"], ["--no-setup", false, "", "skip the worktree bootstrap and its env wait: setup reports `skipped`, later starts keep skipping, `a setup run` still bootstraps by hand (repos[key].setup_on_start: false makes it the repo's default)"], ["--json", false, "", "print the session as JSON (implies --no-attach)"], ["-- <args>", false, "", "passed on to the agent"]],
     ex: "a start 002 --worktree",
     env: ["AGENTS_DIRENV_TIMEOUT_MS=<ms>  override the 30 s direnv evaluation timeout",
       "AGENTS_SETUP_TIMEOUT_MS=<ms>  override the 850 s worktree setup budget (the runner and the env wait)",
@@ -1181,7 +1182,7 @@ const COMMANDS = [
       "Session <id> never had a turn — no transcript exists",
     ] },
   { g: "restart", c: null, d: "Replace a Coordinator session with a renewed one on the same task and flags: the refusals the fresh start would hit (a closed task, an unlanded side branch, a worktree's failed fetch) fire before anything is ended; the live one is asked first to flush its working context to the task records (pane-send, a bounded wait), then ended cleanly (/exit, a zmx kill — forced after the plain one — once the exit timeout passes), the end is recorded by the engine, and the replacement resumes the old conversation when its transcript ended clean (the same session id, `resumed: true`) or cold-starts a fresh one (`previous_session_id` names the old) — either way the new seat is kicked into its first move (pane-send, never fatal, never retried); prints the start JSON. Coordinator-only.",
-    f: [["<task|session>", false, "", "task, session id, id prefix (8+ characters) or terminal id of the Coordinator session"], ["--no-attach", false, "", "start detached"], ["--json", false, "", "print the session JSON — the resumed shape (`resumed: true`, the same session id) or the cold shape plus `previous_session_id` (implies --no-attach)"], ["-- <args>", false, "", "passed on to the new agent"]],
+    f: [["<task|session>", false, "", "task, session id, id prefix (8+ characters) or terminal id of the Coordinator session"], ["--no-attach", false, "", "start detached"], ["--no-setup", false, "", "skip the worktree bootstrap on the cold start (as for a start)"], ["--json", false, "", "print the session JSON — the resumed shape (`resumed: true`, the same session id) or the cold shape plus `previous_session_id` (implies --no-attach)"], ["-- <args>", false, "", "passed on to the new agent"]],
     ex: "a restart 002 --json", noGlobal: true,
     env: ["AGENTS_RESTART_EXIT_TIMEOUT_MS=<ms>  override the 10 s clean-exit budget before the zmx kill",
       "AGENTS_RESTART_FLUSH_TIMEOUT_MS=<ms>  override the 120 s hand-off flush budget before the end",
@@ -1328,10 +1329,10 @@ const COMMANDS = [
       "the worktree's setup is already complete (the marker exists); delete it to re-run: rm <path>",
       "a setup is already running in <path> (pane <pane>); wait for it: a setup wait <path>",
     ] },
-  { g: "setup", c: "status", d: "The worktree's setup state — pending, complete or failed — with the pane, the pid, the exit code, the error, the log tail and the marker/log paths. Always exits 0: the state is the answer.",
+  { g: "setup", c: "status", d: "The worktree's setup state — pending, complete, failed or skipped — with the pane, the pid, the exit code, the error, the log tail and the marker/log paths. Always exits 0: the state is the answer.",
     f: [["<worktree>", false, "<path>", "the worktree (default: cwd)"]],
     ex: "a setup status --json" },
-  { g: "setup", c: "wait", d: "Wait for the worktree's setup to finish: exit 0 when complete, 1 when failed (the tail and the remedy on stderr), 3 when the budget expires while still pending.",
+  { g: "setup", c: "wait", d: "Wait for the worktree's setup to finish: exit 0 when complete, 1 when failed (the tail and the remedy on stderr), 3 when the budget expires while still pending; a skipped setup exits 0 at once.",
     f: [["<worktree>", false, "<path>", "the worktree (default: cwd)"], ["--timeout", false, "<s>", "wait budget in seconds (default: AGENTS_SETUP_TIMEOUT_MS, else 850)"]],
     ex: "a setup wait" },
   { g: "decide", c: null, d: "Record the owner's answer on a phase (or the task), in their words — or the agent's waiver with its gate.",

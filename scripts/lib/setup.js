@@ -152,7 +152,7 @@ function zmxFacts() {
 
 /**
  * The worktree's setup state, from the marker and the record:
- * `none | pending | complete | failed` (+ the record's fields, the marker and
+ * `none | pending | complete | failed | skipped` (+ the record's fields, the marker and
  * log paths). `opts.zmx` is a zmxSessions-shaped list — a fresh one is
  * fetched only when a pid-less pending record needs the belt check; `null`
  * means no zmx facts (the belt is then granted inside the grace, never
@@ -196,6 +196,7 @@ function resolve(wtPath, opts = {}) {
   }
   if (rec.torn) return { ...out, state: "pending" };
   if (rec.state === "failed") return { ...out, state: "failed" };
+  if (rec.state === "skipped") return { ...out, state: "skipped" };
   if (rec.state !== "pending" && rec.state !== "complete") return base;
   if (rec.state === "complete") return base; // the marker is the completion truth; its absence means re-run
   const isPidAlive = require("./session").isPidAlive;
@@ -331,7 +332,7 @@ function wait(wtPath, timeoutSec) {
   const deadline = Date.now() + budgetSec * 1000;
   for (;;) {
     const st = resolve(wtPath, {});
-    if (st.state === "complete") return { state: "complete", exitCode: 0 };
+    if (st.state === "complete" || st.state === "skipped") return { state: st.state, exitCode: 0 };
     if (st.state === "failed") {
       return { state: "failed", exitCode: 1, exit_code: st.exit_code, error: st.error, tail: st.tail, pane: st.pane, marker: st.marker, log: st.log };
     }
@@ -362,6 +363,13 @@ function awareness(wtPath) {
       : `${lead}. Fix it by hand, then re-run it: \`a setup run\`.`;
   }
   return null;
+}
+
+/** Record that the start chose no bootstrap: no marker, no pane; `a setup run` still works and a later start keeps honouring the choice. */
+function markSkipped(wtPath) {
+  const p = pathsFor(wtPath);
+  if (!p.record) return;
+  writeRecord(p, { v: 1, state: "skipped", command: null, pane_kind: null, pane: null, pav_terminal_id: null, pid: null, log: p.log, skipped_at: new Date().toISOString() });
 }
 
 /** Write the pending record, naming the hosting pane before the pane's process exists — a crash mid-launch never hides a pending bootstrap. */
@@ -446,4 +454,4 @@ function stopPane(setup) {
   }
 }
 
-module.exports = { resolve, run, wait, statusOf, awareness, begin, patchRecord, launchZmxSession, stopPane, pathsFor, aPath, timeoutMs };
+module.exports = { resolve, run, wait, statusOf, awareness, begin, markSkipped, patchRecord, launchZmxSession, stopPane, pathsFor, aPath, timeoutMs };

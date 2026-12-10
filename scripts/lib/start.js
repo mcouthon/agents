@@ -179,12 +179,12 @@ function resolveTask(input, key, opts = {}) {
 
 const FLAG_SPECS = {
   start: {
-    bool: { "--conductor": "conductor", "--courier": "courier", "--coordinator": "coordinator", "--worktree": "worktree", "--here": "here", "--no-attach": "noAttach", "--json": "json" },
+    bool: { "--conductor": "conductor", "--courier": "courier", "--coordinator": "coordinator", "--worktree": "worktree", "--here": "here", "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" },
     value: { "--title": "title", "--repo": "repo" },
     short: { "-t": "--title", "-r": "--repo", "-c": "--conductor", "-k": "--courier", "-o": "--coordinator", "-w": "--worktree", "-e": "--here", "-n": "--no-attach", "-j": "--json" },
   },
   resume: { bool: { "--no-attach": "noAttach", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
-  restart: { bool: { "--no-attach": "noAttach", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
+  restart: { bool: { "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
 };
 
 /**
@@ -195,7 +195,7 @@ const FLAG_SPECS = {
 function parseArgs(argv, verb = "start") {
   const spec = FLAG_SPECS[verb];
   argv = expandShort(argv, spec.short, new Set(Object.keys(spec.value)), verb);
-  const out = { target: null, title: null, repo: null, conductor: false, courier: false, coordinator: false, worktree: false, here: false, noAttach: false, json: false, passthrough: [] };
+  const out = { target: null, title: null, repo: null, conductor: false, courier: false, coordinator: false, worktree: false, here: false, noAttach: false, noSetup: false, json: false, passthrough: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") { out.passthrough = argv.slice(i + 1); break; }
@@ -281,13 +281,18 @@ function launchConfig() {
   return { envFile };
 }
 
-/** The repo's worktree commands: `repos[key] = {setup, teardown}` — a field present
- *  with a value runs, "" opts out, absent means nothing configured. */
+/** The repo's worktree commands: `repos[key] = {setup, teardown, setup_on_start}` — a field present
+ *  with a value runs, "" opts out, absent means nothing configured; `setup_on_start: false`
+ *  makes a start skip the bootstrap by default (the same as `--no-setup`). */
 function repoCommands(key) {
   const config = require("./config").loadConfig();
   const entry = (config.repos || {})[key.key];
   const commands = entry && typeof entry === "object" ? entry : {};
-  return { setup: commands.setup === undefined ? "" : commands.setup, teardown: commands.teardown === undefined ? "" : commands.teardown };
+  return {
+    setup: commands.setup === undefined ? "" : commands.setup,
+    teardown: commands.teardown === undefined ? "" : commands.teardown,
+    setupOnStart: commands.setup_on_start !== false,
+  };
 }
 
 /** The worktree setup command for the repo: `repos[key].setup`; "" when nothing is configured. */
@@ -933,7 +938,7 @@ function start(parsed, deps = {}) {
     // its semantics.
     let setupConfigured = null;
     if (useWorktree) {
-      const { setup: cmd, teardown } = repoCommands(key);
+      const { setup: cmd, teardown, setupOnStart } = repoCommands(key);
       if (cmd && !teardown) {
         warn(`warning: ${key.key} has a worktree setup command but no teardown; add repos["${key.key}"].teardown in ~/.agents/config.json`);
       }
@@ -943,7 +948,9 @@ function start(parsed, deps = {}) {
         const resolved = setupLib.resolve(runCwd, { zmx });
         if (resolved.state === "pending") {
           if (resolved.pane) warn(`worktree setup: already running in ${resolved.pane} (zmx attach ${resolved.pane})`);
-        } else if (resolved.state !== "complete") {
+        } else if (parsed.noSetup || !setupOnStart) {
+          if (resolved.state !== "complete") setupLib.markSkipped(runCwd);
+        } else if (resolved.state !== "complete" && resolved.state !== "skipped") {
           const runInProcess = () => {
             const out = setupLib.run(runCwd);
             if (out.state !== "complete") {
@@ -1507,7 +1514,7 @@ function restart(parsed, deps = {}) {
     target: reg.task_dir, title: null, repo: repoPath,
     conductor: false, courier: false, coordinator: true,
     worktree: useWorktree === true, here: useWorktree === false,
-    noAttach: parsed.noAttach, json: parsed.json, passthrough: parsed.passthrough,
+    noAttach: parsed.noAttach, noSetup: parsed.noSetup, json: parsed.json, passthrough: parsed.passthrough,
     previousSessionId: sid, // internal-only: parseArgs never produces it; FLAG_SPECS refuses it on the CLI
   }, deps);
   return parsed.json
