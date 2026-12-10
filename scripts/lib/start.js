@@ -181,10 +181,10 @@ const FLAG_SPECS = {
   start: {
     bool: { "--conductor": "conductor", "--courier": "courier", "--coordinator": "coordinator", "--worktree": "worktree", "--here": "here", "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" },
     value: { "--title": "title", "--repo": "repo" },
-    short: { "-t": "--title", "-r": "--repo", "-c": "--conductor", "-k": "--courier", "-o": "--coordinator", "-w": "--worktree", "-e": "--here", "-n": "--no-attach", "-j": "--json" },
+    short: { "-t": "--title", "-r": "--repo", "-c": "--conductor", "-k": "--courier", "-o": "--coordinator", "-w": "--worktree", "-e": "--here", "-n": "--no-attach", "-s": "--no-setup", "-j": "--json" },
   },
   resume: { bool: { "--no-attach": "noAttach", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
-  restart: { bool: { "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
+  restart: { bool: { "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-s": "--no-setup", "-j": "--json" } },
 };
 
 /**
