@@ -26,7 +26,8 @@ that is a finding to return, never something to work around.
 2. Exit 0 with no lines: the bound passed. Count it and arm again.
 3. Exit 0 with `wake=…` lines: triage each. Read only with
    `a task read --json <dir>`, `zmx history <pane> | tail -N`, `task-probe <dir>`,
-   `a ls --json --all`, and `tail`/`rg` on a transcript through the registration's path.
+   `a ls --json --all`, `brief <home> --check` (once per return), and `tail`/`rg` on a
+   transcript through the registration's path.
 4. Nothing to return: keep a drafted progress row (the wake line verbatim, what you read) and loop.
 
 ## No news
@@ -42,7 +43,7 @@ Only these are no news; anything else returns, so a mistake shows up as noise, n
 ## Return when
 
 - a wake is outside the no-news set;
-- a condition in your brief now holds;
+- a condition in your brief now holds or passes its expiry;
 - `wake=external …` arrives — return it at once, verbatim;
 - a command is denied, or engine-wait refuses (exit 2) or self-reaps (exit 3);
 - rollover: about 30 minutes (`date`) or 20 handled wakes with nothing new.
@@ -57,6 +58,6 @@ Conclusions, never pane text. Per news event: one plain line — what changed �
 exit). For a watched seat's permission prompt: the command and the prompt-block hash that
 `pane-send answer` needs. Then a no-news tally ("14 wakes, nothing for you: 11 waiting on own
 agents, 3 owner in conversation") and the drafted progress rows for every wake you handled, the
-wake lines verbatim.
+wake lines verbatim. When `brief <home> --check` prints anything but `brief=fresh`, add that line.
 
 A one-shot brief (read one seat and answer) skips the loop: read, answer, stop.
