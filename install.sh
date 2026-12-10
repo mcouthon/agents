@@ -703,11 +703,11 @@ install_helpers() {
     done
 
     # The pane tools (pane-send, task-probe), the coordinator's poll (engine-wait),
-    # its away safety net (watcher) and its checked status writer (status-feed)
+    # its brief compiler (brief), its away safety net (watcher) and its checked status writer (status-feed)
     # are not a-* launch shims; install.sh writes
     # helper shims for them (same mechanism as the 'a' shim) so they run the
     # installed snapshot's engine code, never the checkout's.
-    for name in pane-send task-probe engine-wait watcher status-feed; do
+    for name in pane-send task-probe engine-wait watcher status-feed brief; do
         if [[ -f "$bin_dir/$name" ]] && grep -q "agents-helper-shim" "$bin_dir/$name"; then
             info "$name: installed by ./install.sh (helper shim)"
         else
@@ -758,7 +758,7 @@ uninstall_helpers() {
     done
 
     # The pane tools, the coordinator's poll and its away watcher install as helper shims; remove them by marker.
-    for name in pane-send task-probe engine-wait watcher status-feed; do
+    for name in pane-send task-probe engine-wait watcher status-feed brief; do
         if [[ -f "$bin_dir/$name" && ! -L "$bin_dir/$name" ]] && grep -q "agents-helper-shim" "$bin_dir/$name"; then
             rm "$bin_dir/$name"
             success "Removed helper: $name"

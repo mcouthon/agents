@@ -270,6 +270,7 @@ function makeHelperFixture() {
   const root = makeFixture();
   write(root, "scripts/bin/pane-send", "#!/usr/bin/env node\nconsole.log('pane-send from checkout');\n", 0o755);
   write(root, "scripts/bin/task-probe", "#!/usr/bin/env node\nconsole.log('task-probe from checkout');\n", 0o755);
+  write(root, "scripts/bin/brief", "#!/usr/bin/env node\nconsole.log('brief from checkout');\n", 0o755);
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "helpers");
   return root;
@@ -280,7 +281,7 @@ function makeHelperFixture() {
   const src = makeHelperFixture();
   const home = mk("home");
   runHelper(src, home);
-  for (const name of ["pane-send", "task-probe"]) {
+  for (const name of ["pane-send", "task-probe", "brief"]) {
     const dest = path.join(home, ".local/bin", name);
     const st = exists(dest) ? fs.lstatSync(dest) : null;
     check(st !== null && !st.isSymbolicLink() && st.isFile(), `SH1: ~/.local/bin/${name} exists as a regular file (not a symlink)`);
@@ -319,7 +320,7 @@ function makeHelperFixture() {
   seedDeps(home);
   const r = installSh(home, [], repo, tasks);
   check(r.status === 0, `SH4: install.sh on the real repo exits 0 (${r.status})`);
-  for (const name of ["pane-send", "task-probe", "status-feed"]) {
+  for (const name of ["pane-send", "task-probe", "status-feed", "brief"]) {
     const dest = path.join(home, ".local/bin", name);
     const st = exists(dest) ? fs.lstatSync(dest) : null;
     check(st !== null && !st.isSymbolicLink() && st.isFile() && fs.readFileSync(dest, "utf8").includes("agents-helper-shim"),

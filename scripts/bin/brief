@@ -1,0 +1,353 @@
+#!/usr/bin/env node
+"use strict";
+
+// brief — compiles the owner's standing judgments into the coordinator's brief and
+// into the slice a launched seat may see. Deterministic, no model: the label filter
+// is this script's, never a model's call.
+//
+//   brief <home>                     write <home>/brief.md when its body changed;
+//                                    print brief=unchanged, or brief=written plus the delta
+//   brief <home> --check             print brief=fresh, or brief=stale changed=<ids>
+//   brief <home> --for <task dir>    print the slice that task's seat may see (stdout only)
+//
+// Inputs: <home>/judgments/*.jsonl, the optional label map <home>/labels.json
+// ({"order":[least..most restrictive],"repos":{<repo key>:<label>},"default":<label>}),
+// and, read-only, the engine database (a task's repo; the date of a review decision).
+// Only standing judgments appear. A boundary line (steers: action) is never trimmed;
+// wording and ranking lines are capped. A line without a label counts as the most
+// restrictive one and is never an error. Malformed lines are skipped with a note on
+// stderr. Exit 0 normally; 2 for usage or a whole-input problem. Never writes judgments/.
+
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+
+const AGED_DAYS = 90;
+const DAY_MS = 86400000;
+const COORDINATOR = { boundaryCeiling: 16384, wordingCap: 4096 };
+const SEAT = { boundaryCeiling: 12288, wordingCap: 2048 };
+const STATUSES = ["provisional", "standing", "superseded", "retired"];
+const STEERS = ["phrasing", "ranking", "action"];
+const SEAT_HEADER = "The owner's standing rules for this seat. Where one is tighter than your instructions it governs; where it would loosen them, ask before acting.";
+
+function usage() {
+  return [
+    "brief — compile the owner's standing judgments into a brief",
+    "",
+    "Usage: brief <home>                    write <home>/brief.md when its body changed",
+    "       brief <home> --check            print brief=fresh or brief=stale changed=<ids>",
+    "       brief <home> --for <task dir>   print the slice that task's seat may see",
+  ].join("\n");
+}
+
+function warn(message) {
+  process.stderr.write("brief: " + message + "\n");
+}
+
+function refuse(message) {
+  warn(message);
+  process.exit(2);
+}
+
+function nowMs() {
+  const fixed = process.env.BRIEF_NOW;
+  return fixed ? Date.parse(fixed) : Date.now();
+}
+
+function sha12(text) {
+  return crypto.createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+function readJson(file, what) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    return refuse("cannot read " + what + " " + file + ": " + err.message);
+  }
+}
+
+/** The label map, or null when the home has none. */
+function loadLabels(home) {
+  const file = path.join(home, "labels.json");
+  if (!fs.existsSync(file)) return { map: null, hash: "none" };
+  const map = readJson(file, "label map");
+  const ok = map && Array.isArray(map.order) && map.order.length > 0 && map.order.every((l) => typeof l === "string");
+  if (!ok) refuse(file + ": order must be a non-empty list of label names");
+  const repos = map.repos === undefined ? {} : map.repos;
+  if (repos === null || typeof repos !== "object") refuse(file + ": repos must be an object");
+  const fallback = map.default === undefined ? map.order[map.order.length - 1] : map.default;
+  const known = [fallback, ...Object.values(repos)].every((l) => map.order.includes(l));
+  if (!known) refuse(file + ": default and repos must name labels from order");
+  return { map: { order: map.order, repos, fallback }, hash: sha12(fs.readFileSync(file, "utf8")) };
+}
+
+function problemWith(j) {
+  if (j === null || typeof j !== "object" || Array.isArray(j)) return "not an object";
+  if (!/^J-\d+$/.test(String(j.id))) return "bad id";
+  if (!STATUSES.includes(j.status)) return "bad status";
+  if (j.status !== "standing") return null;
+  if (!STEERS.includes(j.steers)) return "bad steers";
+  if (typeof j.statement !== "string" || !j.statement.trim()) return "no statement";
+  if (typeof j.scope !== "string" || !j.scope.trim()) return "no scope";
+  return null;
+}
+
+/** Every well-formed judgment line under <home>/judgments, in file then line order. */
+function loadJudgments(home) {
+  const dir = path.join(home, "judgments");
+  let files;
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).sort();
+  } catch (err) {
+    return refuse("cannot read " + dir + ": " + err.message);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const f of files) {
+    const lines = fs.readFileSync(path.join(dir, f), "utf8").split("\n");
+    lines.forEach((text, i) => {
+      if (!text.trim()) return;
+      let j;
+      try { j = JSON.parse(text); } catch { return warn("skipped " + f + ":" + (i + 1) + ": not JSON"); }
+      const bad = problemWith(j) || (seen.has(j.id) ? "duplicate id" : null);
+      if (bad) return warn("skipped " + f + ":" + (i + 1) + ": " + bad);
+      seen.add(j.id);
+      out.push(j);
+    });
+  }
+  return out;
+}
+
+const idNumber = (j) => Number(j.id.slice(2));
+
+function contestedBy(j) {
+  const by = [].concat(j.superseded_by || []).filter(Boolean);
+  return by.length ? by.join(", ") : null;
+}
+
+function bulletOf(j) {
+  const flat = (s) => s.replace(/\s+/g, " ").trim();
+  const by = contestedBy(j);
+  return "- " + j.id + " · " + flat(j.statement) + " — when: " + flat(j.scope) + (by ? " · contested by " + by + ": ask first" : "");
+}
+
+const bytesOf = (bullets) => bullets.reduce((sum, b) => sum + Buffer.byteLength(b) + 1, 0);
+
+/** The engine database opened read-only, or null when it cannot be. */
+function openEngine() {
+  try {
+    return require("../lib/db").open({ readonly: true });
+  } catch {
+    return null;
+  }
+}
+
+function reviewedAtMs(engine, j) {
+  const m = /^d:(\d+)$/.exec(String(j.reviewed || ""));
+  if (!m || !engine) return null;
+  try {
+    const row = engine.get("SELECT decided_at FROM decisions WHERE decision_id = ?", Number(m[1]));
+    const t = row ? Date.parse(row.decided_at) : NaN;
+    return Number.isNaN(t) ? null : t;
+  } catch {
+    return null;
+  }
+}
+
+/** Standing ids whose last evidence and review are both older than AGED_DAYS, oldest first. */
+function agedIds(standing, now) {
+  const engine = standing.some((j) => j.reviewed) ? openEngine() : null;
+  const aged = standing.map((j) => {
+    const last = Date.parse(j.last);
+    const seen = Math.max(Number.isNaN(last) ? 0 : last, reviewedAtMs(engine, j) || 0);
+    return { id: j.id, seen };
+  }).filter((x) => x.seen > 0 && now - x.seen > AGED_DAYS * DAY_MS);
+  if (engine) engine.raw.close();
+  return aged.sort((a, b) => a.seen - b.seen || a.id.localeCompare(b.id)).map((x) => x.id);
+}
+
+function boundaryOf(standing) {
+  return standing.filter((j) => j.steers === "action")
+    .sort((a, b) => a.area.localeCompare(b.area) || idNumber(a) - idNumber(b));
+}
+
+/** The wording-and-ranking lines that fit the cap, strongest first; the rest are a count. */
+function wordingOf(standing, cap) {
+  const ranked = standing.filter((j) => j.steers !== "action").sort((a, b) =>
+    (b.n || 0) - (a.n || 0) || String(b.last).localeCompare(String(a.last)) || idNumber(a) - idNumber(b));
+  const kept = [];
+  let used = 0;
+  for (const j of ranked) {
+    const size = Buffer.byteLength(bulletOf(j)) + 1;
+    if (used + size > cap) break;
+    kept.push(j);
+    used += size;
+  }
+  return { kept, total: ranked.length };
+}
+
+function sectionLines(boundary, wording, limits) {
+  const b = boundary.map(bulletOf);
+  const w = wording.kept.map(bulletOf);
+  const more = wording.total - w.length;
+  return {
+    boundary: b,
+    wording: w,
+    lines: [
+      "## Boundary — " + b.length + " rules, " + bytesOf(b) + " bytes", ...b,
+      "## Wording and ranking — " + w.length + " of " + wording.total + ", " + bytesOf(w) + " bytes" + (more > 0 ? "; " + more + " more by slice" : ""), ...w,
+    ],
+    pastCeiling: bytesOf(b) > limits.boundaryCeiling,
+  };
+}
+
+/** The coordinator's own brief: every standing line, every label. */
+function compileBrief(home, now) {
+  const standing = loadJudgments(home).filter((j) => j.status === "standing");
+  const labels = loadLabels(home);
+  const sections = sectionLines(boundaryOf(standing), wordingOf(standing, COORDINATOR.wordingCap), COORDINATOR);
+  const contested = standing.filter(contestedBy).map((j) => j.id);
+  const aged = agedIds(standing, now);
+  const review = [];
+  if (contested.length) review.push("- contested: " + contested.join(", "));
+  if (aged.length) review.push("- aged " + AGED_DAYS + "+ days, still in force: " + aged.join(", "));
+  if (sections.pastCeiling) review.push("- boundary past its " + COORDINATOR.boundaryCeiling + " byte ceiling: consolidate at review");
+  if (!review.length) review.push("- nothing");
+  const inputs = "judgments " + sha12(JSON.stringify(standing.map(keyFields))) + ", labels " + labels.hash;
+  return { inputs, lines: ["Standing rules only; each line names its judgment.", ...sections.lines, "## For review", ...review] };
+}
+
+const keyFields = (j) => [j.id, j.area, j.steers, j.statement, j.scope, j.label, j.n, j.last, j.superseded_by, j.reviewed, j.audience, j.repos];
+
+const headerOf = (compiled, now) => "# Brief — compiled " + new Date(now).toISOString() + "; " + compiled.inputs;
+const stripTime = (header) => header.replace(/^# Brief — compiled \S+; /, "# Brief — ");
+
+const keyOfLine = (line) => {
+  const m = /^- (J-\d+) /.exec(line);
+  return m ? m[1] : line.split(":")[0];
+};
+
+function mapByKey(lines) {
+  return new Map(lines.filter((l) => l.startsWith("- ")).map((l) => [keyOfLine(l), l]));
+}
+
+/** + added, - removed, ~ changed lines between two brief bodies. */
+function deltaOf(oldLines, newLines) {
+  const before = mapByKey(oldLines);
+  const after = mapByKey(newLines);
+  const out = [];
+  for (const [k, l] of after) {
+    if (!before.has(k)) out.push("+ " + l.slice(2));
+    else if (before.get(k) !== l) out.push("~ " + l.slice(2));
+  }
+  for (const [k, l] of before) if (!after.has(k)) out.push("- " + l.slice(2));
+  return out;
+}
+
+function currentFile(home) {
+  const file = path.join(home, "brief.md");
+  return fs.existsSync(file) ? fs.readFileSync(file, "utf8").replace(/\n$/, "").split("\n") : null;
+}
+
+const comparable = (lines) => [stripTime(lines[0]), ...lines.slice(1)].join("\n");
+
+function sameBody(existing, compiled, now) {
+  return existing !== null && comparable(existing) === comparable([headerOf(compiled, now), ...compiled.lines]);
+}
+
+function changedIds(existing, compiled) {
+  const ids = deltaOf(existing.slice(1), compiled.lines).map((l) => (/J-\d+/.exec(l) || ["review"])[0]);
+  return [...new Set(ids)];
+}
+
+function writeAtomically(file, text) {
+  const tmp = path.join(path.dirname(file), ".brief.md.tmp");
+  fs.writeFileSync(tmp, text);
+  fs.renameSync(tmp, file);
+}
+
+function runCompile(home, now) {
+  const compiled = compileBrief(home, now);
+  const existing = currentFile(home);
+  if (sameBody(existing, compiled, now)) return process.stdout.write("brief=unchanged\n");
+  const delta = deltaOf(existing ? existing.slice(1) : [], compiled.lines);
+  writeAtomically(path.join(home, "brief.md"), [headerOf(compiled, now), ...compiled.lines].join("\n") + "\n");
+  process.stdout.write(["brief=written", ...delta].join("\n") + "\n");
+}
+
+function runCheck(home, now) {
+  const compiled = compileBrief(home, now);
+  const existing = currentFile(home);
+  if (sameBody(existing, compiled, now)) return process.stdout.write("brief=fresh\n");
+  const ids = existing ? changedIds(existing, compiled) : ["no-brief"];
+  process.stdout.write("brief=stale changed=" + (ids.length ? ids.join(",") : "inputs") + "\n");
+}
+
+/** The repo key the engine records for a task dir; refuses a task the engine does not know. */
+function repoOfTask(taskDir) {
+  const db = require("../lib/db");
+  const loc = db.locate(path.resolve(taskDir));
+  const engine = loc ? openEngine() : null;
+  if (!engine) refuse("no readable engine record for " + taskDir);
+  const row = engine.get("SELECT repo_key FROM tasks WHERE repo_key = ? AND dir_name = ?", db.storedKey(loc.repoKey), loc.dirName);
+  engine.raw.close();
+  return row ? row.repo_key : refuse("the engine does not know the task " + taskDir);
+}
+
+const labelRank = (map, label) => {
+  const i = map.order.indexOf(label);
+  return i === -1 ? map.order.length - 1 : i;
+};
+
+function admits(map, seatLabel, j) {
+  return labelRank(map, j.label) <= labelRank(map, seatLabel);
+}
+
+function reachesRepo(j, repo) {
+  const repos = [].concat(j.repos || []);
+  return repos.length === 0 || repos.includes(repo);
+}
+
+function runSlice(home, taskDir) {
+  const repo = repoOfTask(taskDir);
+  const standing = loadJudgments(home).filter((j) => j.status === "standing");
+  const { map } = loadLabels(home);
+  if (!map && standing.some((j) => j.label)) refuse("judgments carry labels but " + path.join(home, "labels.json") + " is missing");
+  const seatLabel = map ? (map.repos[repo] === undefined ? map.fallback : map.repos[repo]) : null;
+  const visible = standing
+    .filter((j) => !map || admits(map, seatLabel, j))
+    .filter((j) => j.audience !== "coordinator")
+    .filter((j) => reachesRepo(j, repo));
+  const sections = sectionLines(boundaryOf(visible), wordingOf(visible, SEAT.wordingCap), SEAT);
+  if (sections.pastCeiling) warn("boundary slice is past its " + SEAT.boundaryCeiling + " byte ceiling: consolidate at review");
+  process.stdout.write([SEAT_HEADER, ...sections.lines].join("\n") + "\n");
+}
+
+function parseArgs(argv) {
+  const flags = { check: false, forDir: null };
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--check") flags.check = true;
+    else if (a === "--for") flags.forDir = argv[++i] === undefined ? "" : argv[i];
+    else if (a.startsWith("--")) refuse("unknown flag " + a + "; usage:\n" + usage());
+    else positional.push(a);
+  }
+  return { flags, positional };
+}
+
+function main(argv) {
+  if (argv.includes("--help")) { process.stdout.write(usage() + "\n"); process.exit(0); }
+  const { flags, positional } = parseArgs(argv);
+  const badFor = flags.forDir !== null && (flags.forDir === "" || flags.forDir.startsWith("--"));
+  if (positional.length !== 1 || badFor || (flags.check && flags.forDir !== null)) refuse("usage:\n" + usage());
+  const home = path.resolve(positional[0]);
+  if (!fs.existsSync(home) || !fs.statSync(home).isDirectory()) refuse("no such directory: " + home);
+  if (flags.forDir !== null) runSlice(home, flags.forDir);
+  else if (flags.check) runCheck(home, nowMs());
+  else runCompile(home, nowMs());
+}
+
+module.exports = { usage, compileBrief, deltaOf, admits, reachesRepo };
+
+if (require.main === module) main(process.argv.slice(2));
