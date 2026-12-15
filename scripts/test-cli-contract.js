@@ -476,7 +476,7 @@ try {
   const allVerbs = allLines.slice(0, -1).map((l) => (l.match(/^ {2}(\w+)/) || [])[1]);
   const retiring = (allLines[allLines.length - 1].match(/^retiring: (.*)$/) || [])[1];
   const RETIRING = "session, worktree, launch, tasks, task create";
-  if (all.exitCode === null && allVerbs.join() === "start,doctor,ls,next,resume,restart,task,decide,land,check,setup" && retiring === RETIRING) ok("a --help --all prints exactly the eleven verbs and one retiring line, nothing else");
+  if (all.exitCode === null && allVerbs.join() === "start,doctor,ls,lands,next,resume,restart,task,decide,land,check,setup" && retiring === RETIRING) ok("a --help --all prints exactly the twelve verbs and one retiring line, nothing else");
   else fail_(`a --help --all: exit=${all.exitCode} verbs=${allVerbs.join()} retiring=${retiring}`);
   const hiddenInHelp = RETIRING.split(", ").filter((v) => {
     const first = v.split(" ")[0];
@@ -754,6 +754,92 @@ try {
   if (JSON.parse(listed).row === false) ok("doctor --clean: the repos row is gone from the database");
   else fail_(`doctor --clean: the repos row is still in the database (${listed.trim()})`);
 } catch (e) { fail_("doctor --clean purge: " + spawnErr(e, "cli")); }
+
+// a lands: the land history of live and archived tasks in one call, read-only.
+try {
+  const sqlite = (() => { const o = process.emitWarning; process.emitWarning = () => {}; try { return require("node:sqlite"); } finally { process.emitWarning = o; } })();
+  const KEY = "github.com/acme/lands-contract", OTHER = "github.com/acme/lands-other";
+  const seedScript = `
+    const fs = require("fs"), path = require("path");
+    const db = require(${JSON.stringify(path.join(__dirname, "lib", "db"))});
+    const root = require(${JSON.stringify(path.join(__dirname, "lib", "tasks-root"))}).tasksRootBase();
+    const seedTask = (repoKey, number, slug) => {
+      const dirName = number + "-" + slug, taskDir = path.join(root, repoKey, dirName);
+      fs.mkdirSync(taskDir, { recursive: true });
+      const taskId = db.createTaskRow({ repoKey, dirName, taskDir, slug, number, title: slug, tier: "standard", mode: "full",
+        created: "2026-12-01", approvals: "none", land: "per_phase", worktreePath: null, branch: null, phases: [{ id: 1, name: "Build", after: [] }] });
+      return { repoKey, dirName, taskId };
+    };
+    const seedLand = (task, at, detail) => {
+      db.appendEvent({ kind: "land", taskId: task.taskId, detail: JSON.stringify(detail) });
+      db.open().run("UPDATE events SET at = ? WHERE id = (SELECT max(id) FROM events)", at);
+    };
+    const pr = (n) => "https://github.com/acme/lands-contract/pull/" + n;
+    const live = seedTask(${JSON.stringify(KEY)}, 101, "live-job"), archived = seedTask(${JSON.stringify(KEY)}, 102, "archived-job"), other = seedTask(${JSON.stringify(OTHER)}, 201, "other-job");
+    seedLand(live, "2026-12-01T10:00:00.000Z", { policy: "pr", branch: "t/101-live-job", head: "a".repeat(40), pr_url: pr(11) });
+    seedLand(live, "2026-12-03T10:00:00.000Z", { policy: "direct", branch: "main", head: "b".repeat(40), pr_url: null });
+    seedLand(archived, "2026-12-05T10:00:00.000Z", { policy: "pr", branch: "t/102-archived-job", head: "c".repeat(40), pr_url: pr(12), stack: 2,
+      layers: [{ group: "A", ref: "t/102.A", base: "main", pr_url: pr(12), tip: "c".repeat(40), merged: true }, { group: "B", ref: "t/102.B", base: "t/102.A", pr_url: pr(13), tip: "d".repeat(40) }] });
+    seedLand(other, "2026-12-10T10:00:00.000Z", { policy: "pr", branch: "t/201-other-job", head: "e".repeat(40), pr_url: "https://github.com/acme/lands-other/pull/7" });
+    db.setTaskDisposition({ repoKey: archived.repoKey, dirName: archived.dirName, disposition: "archived", taskDir: path.join(root, "archive", archived.repoKey, archived.dirName) });
+    console.log(db.dbPath());
+  `;
+  const dbFile = execFileSync("node", ["-e", seedScript], { encoding: "utf8", cwd: CLI_CWD, timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+  const landsCli = (...args) => JSON.parse(nodeExec("node", [CLI, "lands", "--json", ...args], { encoding: "utf8", timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] }));
+  const numbers = (out) => out.lands.map((l) => l.number).join();
+
+  const all = landsCli();
+  const prShape = { url: "<string>", number: "<number>", merged: "<boolean>", merged_at: "<any>" };
+  const landShape = (pr, layers) => ({
+    event_id: "<number>", at: "<string>", repo_key: "<string>", number: "<number>", slug: "<string>", title: "<string>",
+    task_dir: "<string>", archived: "<boolean>", status: "<string>", status_source: "<any>", policy: "<any>", branch: "<any>",
+    head: "<any>", migrated: "<boolean>", pr, stack: "<any>", layers });
+  matchShape(all, { schema_version: 1, generated_at: "<string>", data_version: "<number>", since: null, until: null, lands: [landShape(prShape, null)] });
+  matchShape(all.lands[2], landShape(prShape, [{ group: "<string>", ref: "<string>", base: "<string>", pr: prShape }]));
+  matchShape(all.lands[1], landShape(null, null));
+  if (numbers(all) === "101,101,102,201" && all.lands[2].archived === true && all.lands[2].status === "closed" && all.lands[0].status === "open" && all.lands[2].layers[0].pr.merged === true && all.lands[2].layers[1].pr.merged === false) ok("a lands --json matches the golden shape: live, archived, single-PR, direct and stacked lands in one call");
+  else fail_("a lands --json: " + numbers(all) + " " + JSON.stringify(all.lands[2]).slice(0, 200));
+
+  const filtered = [
+    ["--since 2026-12-05", landsCli("--since", "2026-12-05"), "102,201"],
+    ["--until 2026-12-03 (the whole day)", landsCli("--until", "2026-12-03"), "101,101"],
+    ["--repo " + OTHER, landsCli("--repo", OTHER), "201"],
+    ["--since 2026-12-02 --repo " + KEY, landsCli("--since", "2026-12-02", "--repo", KEY), "101,102"],
+  ];
+  const badFilters = filtered.filter(([, out, want]) => numbers(out) !== want).map(([name, out]) => name + " -> " + numbers(out));
+  if (badFilters.length === 0) ok("a lands --since, --until and --repo (a repo key) filter the history");
+  else fail_("a lands filters: " + badFilters.join("; "));
+  if (numbers(landsCli("--since", "2027-01-01")) === "" && landsCli("--since", "2027-01-01").lands.length === 0) ok("a lands with no match is { lands: [] }, exit 0");
+  else fail_("a lands empty window");
+
+  const bad = require("child_process").spawnSync("node", [CLI, "lands", "--since", "nope"], { encoding: "utf8", cwd: CLI_CWD, timeout: HANG_GUARD_MS });
+  if (bad.status === 2 && bad.stderr.includes("--since")) ok("a lands --since with a bad date exits 2 naming the flag");
+  else fail_("a lands bad date: exit=" + bad.status + " " + bad.stderr.slice(0, 120));
+
+  const text = nodeExec("node", [CLI, "lands", "--repo", OTHER], { encoding: "utf8", timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  if (text === "2026-12-10T10:00:00.000Z  " + OTHER + "#201  open  pr  eeeeeee  https://github.com/acme/lands-other/pull/7  open") ok("a lands without --json prints one line per land");
+  else fail_("a lands text: " + text);
+
+  const dataVersion = () => JSON.parse(nodeExec("node", [CLI, "ls", "--json"], { encoding: "utf8", timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] })).data_version;
+  const tableRows = () => {
+    const conn = new sqlite.DatabaseSync(dbFile, { readOnly: true });
+    const tables = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
+    const rows = tables.map(({ name }) => [name, conn.prepare("SELECT * FROM " + name).all()]);
+    conn.close();
+    return JSON.stringify(rows);
+  };
+  const versionBefore = dataVersion();
+  const rowsBefore = tableRows();
+  landsCli("--since", "2026-12-01");
+  if (tableRows() === rowsBefore && dataVersion() === versionBefore) ok("a lands leaves every table row and the event count unchanged");
+  else fail_("a lands wrote to the database");
+
+  const help = nodeExec("node", [CLI, "lands", "--help"], { encoding: "utf8", timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] });
+  const lists = (re) => re.test(nodeExec("node", [CLI, "--help", "--all"], { encoding: "utf8", timeout: HANG_GUARD_MS, stdio: ["ignore", "pipe", "pipe"] }));
+  if (help.includes("schema_version: 1") && ["done", "in_progress", "open", "closed"].every((w) => help.includes(w)) && lists(/^ {2}lands\b/m)) ok("a lands --help prints the schema and the four status words; --help --all lists the verb");
+  else fail_("a lands --help: " + help.slice(0, 200));
+} catch (e) { fail_("a lands: " + spawnErr(e, "cli")); }
 
 // Cleanup
 try { require("./lib/session").unregister(testSid); } catch {}

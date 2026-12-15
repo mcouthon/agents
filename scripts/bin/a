@@ -17,7 +17,7 @@ const VALUE_FLAGS = new Set([
   "--knob", "--value", "--file", "--plan-path", "--options-json",
   "--session-dir",
   "--name", "--commits",
-  "--tier", "--older-than", "--since", "--status", "--out",
+  "--tier", "--older-than", "--since", "--until", "--status", "--out",
   "--run-id", "--brief", "--seconds", "--model", "--lines",
   "--choice", "--quote", "--text", "--check", "--policy", "--body",
   "--confirm-recorded", "--except", "--gate", "--batch",
@@ -172,7 +172,7 @@ function repeatedFlag(argv, flag) {
   return out;
 }
 
-const NO_SUBCMD_GROUPS = new Set(["policy", "launch", "next", "land", "doctor", "export", "ls", "start", "resume", "restart", "decide", "check"]);
+const NO_SUBCMD_GROUPS = new Set(["policy", "launch", "next", "land", "doctor", "export", "ls", "lands", "start", "resume", "restart", "decide", "check"]);
 
 // The three session verbs parse their own arguments and return { exitCode, json, text }.
 function runSessionVerb(verb, rest) {
@@ -265,6 +265,15 @@ function main() {
         const data = rosterLib.build({ all: args["--all"] === true, ...(explicitRepo ? { repoKey: resolveRepo(args).key } : {}) });
         if (json) output(true, data);
         else console.log(rosterLib.formatText(data));
+        break;
+      }
+
+      case "lands": {
+        const landsLib = require("../lib/lands");
+        if (args._.length > 0) throw argError(`lands takes no argument, got: ${args._.join(" ")}`);
+        const data = landsLib.build({ since: getArg(args, "--since"), until: getArg(args, "--until"), repoKey: getArg(args, "--repo") });
+        if (json) output(true, data);
+        else if (data.lands.length > 0) console.log(landsLib.formatText(data));
         break;
       }
 
@@ -1094,6 +1103,9 @@ const COMMANDS = [
   { g: "ls", c: null, d: "List tasks with their next step and live sessions: live, or not done, written in the last 7 days and checkout present; one task with its phases.",
     f: [["<task>", false, "", "number, NNN-slug or slug: show that task"], ["--all", false, "", "every active task: done, stale and gone-checkout ones too"], ["--repo", false, "<path>", "limit to the repo containing <path>"], ["--json", false, "", "roster JSON: { data_version, tasks (task_status, phases_checked, phases_total, current_phase, advice, landing, live, resumable), sessions (origin, main_root), repos, ended_sessions }"]],
     ex: "a ls --json" },
+  { g: "lands", c: null, d: "List every land of live and archived tasks, oldest first, writing no event or database row, with no network call. Each land carries its task (repo_key, number, slug, title, task_dir: the live path also once archived, archived, status), its policy, branch and landed head, and its PR with the state the engine has recorded. Text form: one line per land: at, repo_key#number, status, policy, head, PR url, merged|open (- when no PR).",
+    f: [["--since", false, "<date>", "lands at or after this date (YYYY-MM-DD or an ISO time)"], ["--until", false, "<date>", "lands at or before this date; a date-only value covers that whole UTC day"], ["--repo", false, "<repo key>", "limit to one repo KEY such as github.com/org/repo (not a path, unlike other verbs)"], ["--json", false, "", "{ schema_version: 1, generated_at, data_version, since, until, lands: [{ event_id, at, repo_key, number, slug, title, task_dir, archived, status, status_source, policy, branch, head, migrated, pr, stack, layers }] }. status: done | in_progress | open for an active task (the `a ls` rule), closed for an archived task with no recorded outcome; status_source: live | null. policy: pr | direct | null (a migrated land). pr: { url, number, merged, merged_at } | null (a direct land has none); merged false means not recorded merged, not open; merged_at is null until the engine records it. layers: [{ group, ref, base, pr }] | null (a stacked land). Deleted tasks are left out. A bad date exits 2; no lands is { lands: [] }"]],
+    ex: "a lands --json --since 2026-12-08 --repo github.com/org/repo" },
   { g: "start", c: null, d: "Open a Conductor (default), Courier or Coordinator session on a task, in zmx; new tasks and worktrees on request; a start on the main checkout needs a clean tree: it switches a fully-landed branch back to the base, then fast-forwards on a fresh fetch — a dirty tree or an unlanded branch refuses; a pr-policy main checkout cuts the task's own branch (t/<NNN-slug>) before the run, so a land has its PR branch; a worktree start cuts from origin's tip and refuses when its fetch fails. A Coordinator start submits the seat's first move itself: one line through pane-send once the pane's input box shows — never fatal, never retried.",
     f: [["<task>", false, "", "number, NNN-slug or slug of an open task"], ["--title", false, "<text>", "create a task with this title"], ["--conductor", false, "", "run the Conductor (default)"], ["--courier", false, "", "run the Courier (new tasks are fast and minor)"], ["--coordinator", false, "", "run the Coordinator (the roster's coordinator)"], ["--worktree", false, "", "use the task's worktree, creating it if needed"], ["--here", false, "", "use the main checkout even when a session runs there"], ["--repo", false, "<path>", "repo containing <path> (default: cwd)"], ["--no-attach", false, "", "start detached"], ["--no-setup", false, "", "skip the worktree bootstrap and its env wait: setup reports `skipped`, later starts keep skipping, `a setup run` still bootstraps by hand (repos[key].setup_on_start: false makes it the repo's default)"], ["--json", false, "", "print the session as JSON (implies --no-attach)"], ["-- <args>", false, "", "passed on to the agent"]],
     ex: "a start 002 --worktree",
@@ -1340,13 +1352,14 @@ const COMMANDS = [
     ex: 'a decide --task-dir 001 --phase-id 1 --choice approve --quote "go"' },
 ];
 
-// The ten verbs. `a --help` shows the two a person types (human: true); `a --help --all` shows
-// all ten, then one `retiring:` line built from RETIRING. Rows are [verb, alias, text, human];
+// The twelve verbs. `a --help` shows the two a person types (human: true); `a --help --all` shows
+// all of them, then one `retiring:` line built from RETIRING. Rows are [verb, alias, text, human];
 // decide, land, check and restart are agent- and PAV-facing and keep no alias.
 const VERB_LINES = [
   ["start", "s", "Open a Conductor, Courier or Coordinator session on a task", true],
   ["doctor", "d", "Check the install and the hooks", true],
   ["ls", "l", "List tasks, their next step and live sessions", false],
+  ["lands", null, "List the land history of live and archived tasks", false],
   ["next", "n", "Say what to do next on a task", false],
   ["resume", "r", "Reopen an ended session, or attach when it is live", false],
   ["restart", null, "Replace a coordinator session with a fresh one", false],

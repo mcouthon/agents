@@ -10,7 +10,11 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 function parseInstant(value, flag) {
   const ms = Date.parse(value);
-  if (Number.isNaN(ms)) throw new Error(`${flag} is not a date: ${value} (use YYYY-MM-DD or an ISO time)`);
+  if (Number.isNaN(ms)) {
+    const err = new Error(`${flag} is not a date: ${value} (use YYYY-MM-DD or an ISO time)`);
+    err.name = "ArgError";
+    throw err;
+  }
   return ms;
 }
 
@@ -138,4 +142,19 @@ function build({ since, until, repoKey } = {}) {
   }
 }
 
-module.exports = { build, windowOf, SCHEMA_VERSION };
+function prStateOf(land) {
+  if (!land.pr) return "-";
+  return land.pr.merged ? "merged" : "open";
+}
+
+/** One line per land: at, task, status, policy, short head, PR url, PR state. */
+function formatText(payload) {
+  return payload.lands
+    .map((l) => [
+      l.at, `${l.repo_key}#${l.number}`, l.status, l.policy || "-", l.head ? l.head.slice(0, 7) : "-",
+      l.pr ? l.pr.url : "-", prStateOf(l),
+    ].join("  "))
+    .join("\n");
+}
+
+module.exports = { build, formatText, windowOf, SCHEMA_VERSION };

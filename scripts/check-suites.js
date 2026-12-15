@@ -159,6 +159,7 @@ const SERIAL_SECONDS = {
   "test-lib-hook-stubs": 2,
   "test-lib-session": 1,
   "test-lib-lands": 1,
+  "test-lib-lands-timing": 2,
   "test-lib-backup": 1,
   "test-lib-stub-resolution": 1,
   "test-lib-hooks": 1,
