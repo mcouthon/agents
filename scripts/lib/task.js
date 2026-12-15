@@ -353,6 +353,7 @@ function closeTask({ taskDir, repoKeyObj, delete: trash }) {
     }
 
     // archive
+    const status = outcomeAtArchive(taskDir, task);
     const { trashDir } = require("./trash");
     const { archiveRoot } = require("./tasks-root");
     const archiveBase = path.join(archiveRoot(), repoKeyObj.key);
@@ -361,7 +362,7 @@ function closeTask({ taskDir, repoKeyObj, delete: trash }) {
     const archivePath = path.join(archiveBase, dirName);
     if (fs.existsSync(archivePath)) trashDir(archivePath, repoKeyObj.key);
     fs.renameSync(taskDir, archivePath);
-    db.setTaskDisposition({ repoKey: repoKeyObj.key, dirName, disposition: "archived", taskDir: archivePath });
+    db.setTaskDisposition({ repoKey: repoKeyObj.key, dirName, disposition: "archived", taskDir: archivePath, status });
     require("./db-export").exportTask(db.taskIdOf(archivePath));
     require("./lock").removeLockDir(path.join(archivePath, ".lock"));
 
@@ -369,6 +370,15 @@ function closeTask({ taskDir, repoKeyObj, delete: trash }) {
   });
   const worktree = reapClosedTaskWorktree(repoKeyObj, closed, taskDir);
   return worktree ? { ...result, worktree } : result;
+}
+
+/** The outcome recorded with an archive, `done` or `open`, computed while the branch still exists; null when it cannot be computed. */
+function outcomeAtArchive(taskDir, task) {
+  try {
+    return require("./derive").taskStatusOf(taskRowOf(taskDir), task, { askGh: true }) === "done" ? "done" : "open";
+  } catch {
+    return null;
+  }
 }
 
 function reapClosedTaskWorktree(repoKeyObj, task, taskDir, reason = "a task close") {

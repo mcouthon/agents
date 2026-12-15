@@ -53,23 +53,54 @@ function readMergedRefs(conn, taskIds) {
   return merged;
 }
 
+/** When each PR was recorded merged, `Map<pr url, merged_at>`. */
+function readRecordedMerges(conn, taskIds) {
+  const merges = new Map();
+  if (taskIds.length === 0) return merges;
+  const marks = taskIds.map(() => "?").join(", ");
+  for (const r of conn.all(`SELECT detail FROM events WHERE kind = 'pr_merged' AND task_id IN (${marks}) ORDER BY id`, ...taskIds)) {
+    const { pr_url: url, merged_at: at } = parseDetail(r.detail);
+    if (url && !merges.has(url)) merges.set(url, at || null);
+  }
+  return merges;
+}
+
+/** The newest recorded archive outcome per task, `Map<task id, {status, source}>`. */
+function readArchiveStatus(conn, taskIds) {
+  const statuses = new Map();
+  if (taskIds.length === 0) return statuses;
+  const marks = taskIds.map(() => "?").join(", ");
+  for (const r of conn.all(`SELECT task_id, detail FROM events WHERE kind = 'task_status' AND task_id IN (${marks}) ORDER BY id`, ...taskIds)) {
+    const { status, source } = parseDetail(r.detail);
+    if (status) statuses.set(r.task_id, { status, source: source || null });
+  }
+  return statuses;
+}
+
 function parseDetail(text) {
   try { return JSON.parse(text || "{}") || {}; } catch { return {}; }
 }
 
-function prOf(url, merged) {
+/** A PR with its recorded merge: merged when `layerFlag` says so or a `pr_merged` record exists. */
+function prOf(url, layerFlag, recordedMerges) {
   if (!url) return null;
-  return { url, number: require("./stack").prNumber(url), merged, merged_at: null };
+  const recorded = recordedMerges.has(url);
+  return {
+    url,
+    number: require("./stack").prNumber(url),
+    merged: layerFlag || recorded,
+    merged_at: recorded ? recordedMerges.get(url) : null,
+  };
 }
 
-function layerOf(layer, mergedRefs) {
-  const merged = layer.merged === true || mergedRefs.has(layer.ref);
-  return { group: layer.group, ref: layer.ref, base: layer.base || null, pr: prOf(layer.pr_url, merged) };
+function layerOf(layer, mergedRefs, recordedMerges) {
+  const layerFlag = layer.merged === true || mergedRefs.has(layer.ref);
+  return { group: layer.group, ref: layer.ref, base: layer.base || null, pr: prOf(layer.pr_url, layerFlag, recordedMerges) };
 }
 
-function landOf(row, mergedRefs, taskFacts) {
+function landOf(row, mergedRefs, recordedMerges, taskFacts) {
   const detail = parseDetail(row.detail);
-  const layers = Array.isArray(detail.layers) ? detail.layers.map((l) => layerOf(l, mergedRefs)) : null;
+  const layers = Array.isArray(detail.layers) ? detail.layers.map((l) => layerOf(l, mergedRefs, recordedMerges)) : null;
   const landedLayer = layers && layers.find((l) => l.pr && l.pr.url === detail.pr_url);
   return {
     event_id: Number(row.event_id),
@@ -83,7 +114,7 @@ function landOf(row, mergedRefs, taskFacts) {
     branch: detail.branch || null,
     head: detail.head || null,
     migrated: detail.migrated === true,
-    pr: prOf(detail.pr_url, Boolean(landedLayer && landedLayer.pr.merged)),
+    pr: prOf(detail.pr_url, Boolean(landedLayer && landedLayer.pr.merged), recordedMerges),
     stack: detail.stack === undefined ? null : detail.stack,
     layers,
   };
@@ -94,9 +125,12 @@ function taskDirOf(row) {
   return path.join(require("./tasks-root").tasksRootBase(), row.repo_key, row.dir_name);
 }
 
-/** An active task's status by the `a ls` rule; an archived task has no recorded outcome yet. */
-function statusOf(row, liveDirs) {
-  if (row.disposition === "archived") return { status: "closed", status_source: null };
+/** An active task's status by the `a ls` rule; an archived task's is the outcome recorded with it, else `closed`. */
+function statusOf(row, liveDirs, archiveStatus) {
+  if (row.disposition === "archived") {
+    const recorded = archiveStatus.get(row.id);
+    return recorded ? { status: recorded.status, status_source: recorded.source } : { status: "closed", status_source: null };
+  }
   let view;
   try { view = require("./task").readTaskJson(row.task_dir); } catch { return { status: "open", status_source: "live" }; }
   const boundLive = liveDirs.get().has(path.resolve(row.task_dir));
@@ -109,12 +143,12 @@ function lazyLiveDirs() {
   return { get: () => (dirs = dirs || require("./roster").liveTaskDirs()) };
 }
 
-function taskFactsOf(rows) {
+function taskFactsOf(rows, archiveStatus) {
   const liveDirs = lazyLiveDirs();
   const facts = new Map();
   for (const row of rows) {
     if (facts.has(row.id)) continue;
-    facts.set(row.id, { task_dir: taskDirOf(row), archived: row.disposition === "archived", ...statusOf(row, liveDirs) });
+    facts.set(row.id, { task_dir: taskDirOf(row), archived: row.disposition === "archived", ...statusOf(row, liveDirs, archiveStatus) });
   }
   return facts;
 }
@@ -126,8 +160,10 @@ function build({ since, until, repoKey } = {}) {
   const conn = db.open({ readonly: true });
   try {
     const rows = readLandRows(conn, window, repoKey ? db.storedKey(repoKey) : null);
-    const mergedRefs = readMergedRefs(conn, [...new Set(rows.map((r) => r.id))]);
-    const facts = taskFactsOf(rows);
+    const taskIds = [...new Set(rows.map((r) => r.id))];
+    const mergedRefs = readMergedRefs(conn, taskIds);
+    const recordedMerges = readRecordedMerges(conn, taskIds);
+    const facts = taskFactsOf(rows, readArchiveStatus(conn, taskIds));
     const dataVersion = conn.get("SELECT max(id) AS n FROM events").n;
     return {
       schema_version: SCHEMA_VERSION,
@@ -135,7 +171,7 @@ function build({ since, until, repoKey } = {}) {
       data_version: dataVersion === null ? 0 : Number(dataVersion),
       since: window.since,
       until: window.until,
-      lands: rows.map((r) => landOf(r, mergedRefs.get(r.id) || new Set(), facts.get(r.id))),
+      lands: rows.map((r) => landOf(r, mergedRefs.get(r.id) || new Set(), recordedMerges, facts.get(r.id))),
     };
   } finally {
     conn.raw.close();

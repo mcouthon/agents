@@ -178,6 +178,21 @@ const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", stdio
   const del = closeTask({ taskDir: r2.task_dir, repoKeyObj: key2, delete: true });
   check(del.action === "delete" && fs.existsSync(del.trashed_to) && !fs.existsSync(r2.task_dir), "closeTask: delete moves the folder to trash, never removes it");
   check(db.getTask(db.taskIdOf(r2.task_dir)).disposition === "deleted", "closeTask: the delete row is marked");
+  const statusEvents = (id) => db.open().all("SELECT detail FROM events WHERE task_id = ? AND kind = 'task_status'", id).map((e) => JSON.parse(e.detail));
+  check(JSON.stringify(statusEvents(db.taskIdOf(archived))) === '[{"status":"open","source":"close"}]', "closeTask: an archive records the task's outcome");
+  check(statusEvents(db.taskIdOf(r2.task_dir)).length === 0, "closeTask: a delete records no outcome");
+
+  const repoFail = makeRepo("close-status-fails");
+  const keyFail = repoKey(repoFail);
+  const rFail = createTask({ repo: keyFail, title: "Fail", slug: "fail", tier: "minor", session_id: "s", phases: [{ id: 1, name: "P1" }] });
+  const derive = require("./lib/derive");
+  const realStatusOf = derive.taskStatusOf;
+  derive.taskStatusOf = () => { throw new Error("gh exploded"); };
+  let failClose = null, failErr = null;
+  try { failClose = closeTask({ taskDir: rFail.task_dir, repoKeyObj: keyFail }); } catch (e) { failErr = e; }
+  derive.taskStatusOf = realStatusOf;
+  check(!failErr && failClose.action === "archive" && fs.existsSync(failClose.archivePath), "closeTask: an archive still succeeds when the status cannot be computed");
+  check(statusEvents(db.taskIdOf(failClose.archivePath)).length === 0, "closeTask: no outcome is recorded when the status cannot be computed");
 
   const repo3 = makeRepo("close-no-row");
   const key3 = repoKey(repo3);

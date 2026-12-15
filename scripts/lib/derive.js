@@ -409,23 +409,26 @@ function pushProof(row, landEvent, originBase, tree) {
 }
 
 /** Whether a stacked layer's PR is merged: the land event's record, else (only when `askGh`)
- * GitHub's answer, which is recorded as a `layer_merged` event so later offline reads see it. A layer with no PR is open; a gh failure reads as not known merged. */
+ * GitHub's answer (with `mergedAt`), which is recorded as a `layer_merged` event so later offline reads see it. A layer with no PR is open; a gh failure reads as not known merged. */
 function layerMerged(tree, layer, askGh, recorded, stackPrs) {
   if (layer.merged || recorded.includes(layer.ref)) return { merged: true };
   if (!askGh || !layer.pr_url) return { merged: false };
   const inStack = stackPrs ? stackPrs.get(require("./stack").prNumber(layer.pr_url)) : undefined;
-  if (inStack !== undefined) return { merged: inStack };
-  const gh = ghOnce(tree, ["pr", "view", layer.ref, "--json", "state"], STACK_GH_TIMEOUT_MS);
+  if (inStack !== undefined) return { merged: inStack !== null, mergedAt: inStack };
+  const gh = ghOnce(tree, ["pr", "view", layer.ref, "--json", "state,mergedAt"], STACK_GH_TIMEOUT_MS);
   if (gh.timeout) return { merged: false, ghFailed: "timeout" };
   if (gh.unavailable || gh.missing) return { merged: false, ghFailed: "gh unavailable" };
-  try { return { merged: JSON.parse(gh.out).state === "MERGED" }; } catch { return { merged: false, ghFailed: "gh unreadable" }; }
+  try {
+    const pr = JSON.parse(gh.out);
+    return pr.state === "MERGED" ? { merged: true, mergedAt: pr.mergedAt || null } : { merged: false };
+  } catch { return { merged: false, ghFailed: "gh unreadable" }; }
 }
 
-/** Whether each PR of a linked GitHub stack merged, `Map<PR number, boolean>`; null when GitHub's answer cannot be read (the stack dissolved, gh failed). */
+/** When each PR of a linked GitHub stack merged, `Map<PR number, merged_at | null>` (null while open); null when GitHub's answer cannot be read (the stack dissolved, gh failed). */
 function stackMergedPrs(tree, number) {
   const gh = ghOnce(tree, ["api", `repos/{owner}/{repo}/stacks/${number}`, "-H", require("./stack").STACK_API_VERSION], STACK_GH_TIMEOUT_MS);
   if (!gh.out) return null;
-  try { return new Map(JSON.parse(gh.out).pull_requests.map((pr) => [pr.number, Boolean(pr.merged_at)])); } catch { return null; }
+  try { return new Map(JSON.parse(gh.out).pull_requests.map((pr) => [pr.number, pr.merged_at || null])); } catch { return null; }
 }
 
 /**
@@ -443,6 +446,7 @@ function stackLanding(row, tree, landEvent, askGh) {
     const answer = ghFailed ? { merged: false } : layerMerged(tree, layer, askGh, recorded, stackPrs);
     ghFailed = ghFailed || answer.ghFailed || null;
     if (answer.merged) merged.push(layer.ref);
+    if (answer.mergedAt) db.recordPrMerged(row, { url: layer.pr_url, number: require("./stack").prNumber(layer.pr_url), mergedAt: answer.mergedAt });
     if (answer.merged && !layer.merged && !recorded.includes(layer.ref)) {
       db.appendEventIfFree({ kind: "layer_merged", repoKey: row.repo_key, taskId: row.id, detail: JSON.stringify({ ref: layer.ref }) });
     }
@@ -548,6 +552,9 @@ function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh }) 
         if (!gh.missing && gh.out) {
           let merged = null;
           try { merged = JSON.parse(gh.out); } catch { merged = null; }
+          for (const pr of Array.isArray(merged) ? merged : []) {
+            require("./db").recordPrMerged(row, { url: pr.url, number: pr.number, mergedAt: pr.mergedAt });
+          }
           const newest = Array.isArray(merged) && merged.length > 0
             ? merged.reduce((a, b) => (String(b.mergedAt || "") > String(a.mergedAt || "") ? b : a))
             : null;

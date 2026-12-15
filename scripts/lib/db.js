@@ -508,7 +508,8 @@ function intentRecency(taskId) {
   return { at: row && row.at ? row.at : null, id: row && row.id ? Number(row.id) : null };
 }
 
-function setTaskDisposition({ repoKey, dirName, disposition, taskDir }) {
+/** Archive or trash a task row; `status` (done | open) is the outcome recorded with the close, for an archive only. */
+function setTaskDisposition({ repoKey, dirName, disposition, taskDir, status }) {
   const conn = write();
   conn.tx(() => {
     const row = conn.get("SELECT id FROM tasks WHERE repo_key = ? AND dir_name = ?", storedKey(repoKey), dirName);
@@ -518,6 +519,7 @@ function setTaskDisposition({ repoKey, dirName, disposition, taskDir }) {
       disposition, taskDir || null, row.id
     );
     appendEventOn(conn, { kind: "close", repoKey, taskId: row.id, detail: disposition });
+    if (status) appendEventOn(conn, { kind: "task_status", repoKey, taskId: row.id, detail: JSON.stringify({ status, source: "close" }) });
   });
 }
 
@@ -692,6 +694,18 @@ function lastLandEvent(taskId) {
   return { id: Number(row.id), at: row.at, ...detail };
 }
 
+/** Records that a PR merged, once per PR url on the task. Never throws: a read that learned a merge must still answer. */
+function recordPrMerged(row, { url, number, mergedAt }) {
+  if (!url || !mergedAt) return false;
+  try {
+    const known = write().get("SELECT 1 AS n FROM events WHERE task_id = ? AND kind = 'pr_merged' AND json_extract(detail, '$.pr_url') = ?", row.id, url);
+    if (known) return false;
+    return appendEventIfFree({ kind: "pr_merged", repoKey: row.repo_key, taskId: row.id, detail: JSON.stringify({ pr_url: url, number, merged_at: mergedAt }) });
+  } catch {
+    return false;
+  }
+}
+
 /** The refs of a task's stacked layers recorded merged since event `afterId` (the land that recorded them). */
 function mergedLayerRefs(taskId, afterId) {
   return write().all("SELECT detail FROM events WHERE task_id = ? AND kind = 'layer_merged' AND id > ?", taskId, afterId)
@@ -787,7 +801,7 @@ function describe() {
 
 module.exports = {
   SCHEMA_VERSION, UNINDEXED_ORD, INTENT_KINDS, CREATE_TABLES, CREATE_INDEXES, dbPath, open, close, locate, nodeSqliteOk,
-  appendEvent, appendEventIfFree, appendEventOn, maxEventId, lastEventAt, lastLandEvent, mergedLayerRefs,
+  appendEvent, appendEventIfFree, appendEventOn, maxEventId, lastEventAt, lastLandEvent, mergedLayerRefs, recordPrMerged,
   listTasks, taskIdOf, findTask, getTask, maxTaskNumber, createTaskRow, upsertPhases, listPhases,
   insertCheckmark, checkmarkOf, checkmarksOf, setTaskWorktree, tasksOnWorktree, setTaskKnob,
   intentRecency, setTaskDisposition, markDeletedUnder,

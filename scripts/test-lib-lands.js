@@ -78,13 +78,13 @@ const repoDir = makeRepo("acme");
 const key = repoKey(repoDir);
 const HEAD = headOf(key);
 
-// Archived task: its lands stay, with the live path and no recorded outcome.
+// Archived task: its lands stay, with the live path and the outcome recorded at archive.
 {
   const dir = mkTask(key, "old");
   land(dir, { policy: "direct", branch: "main", head: HEAD });
   taskLib.closeTask({ taskDir: dir, repoKeyObj: key });
   const [l] = byNumber(build(), 1);
-  check(l && l.archived === true && l.status === "closed" && l.status_source === null, "an archived task's land reads archived, closed, no status source");
+  check(l && l.archived === true && l.status === "open" && l.status_source === "close", "an unlanded task archived reads open, recorded at close");
   check(l && l.task_dir === path.join(process.env.AGENTS_TASKS_ROOT, "github.com/acme/acme", "001-old"), `an archived task's task_dir is the live path (${l && l.task_dir})`);
 }
 
@@ -164,6 +164,53 @@ const HEAD = headOf(key);
   const before = build().length;
   db.setTaskDisposition({ repoKey: other.key, dirName: path.basename(otherDir), disposition: "deleted" });
   check(build().length === before - 1 && build({ repoKey: "github.com/acme/beta" }).length === 0, "a deleted task's lands are absent");
+}
+
+// An archived task that had landed reads done; one archived before outcomes were recorded reads closed.
+{
+  const shipped = mkTask(key, "shipped-old", { done: true });
+  land(shipped, { head: HEAD, migrated: true });
+  taskLib.closeTask({ taskDir: shipped, repoKeyObj: key });
+  const [done] = byNumber(build(), 8);
+  check(done.status === "done" && done.status_source === "close", `a landed task archived reads done, recorded at close (${done.status}, ${done.status_source})`);
+
+  const older = mkTask(key, "no-record");
+  land(older, { policy: "direct", branch: "main", head: HEAD });
+  db.setTaskDisposition({ repoKey: key.key, dirName: path.basename(older), disposition: "archived" });
+  const [closed] = byNumber(build(), 9);
+  check(closed.status === "closed" && closed.status_source === null, "an archived task with no recorded outcome reads closed");
+}
+
+// Archiving asks GitHub about a stacked task's layers: all merged reads done with merge dates; a gh failure still archives, open.
+{
+  const stackJson = JSON.stringify({ pull_requests: [
+    { number: 21, merged_at: "2026-12-10T10:00:00Z" }, { number: 22, merged_at: "2026-12-11T10:00:00Z" }] });
+  const ghDir = path.join(T, "gh-merged");
+  fs.mkdirSync(ghDir);
+  fs.writeFileSync(path.join(ghDir, "gh"), `#!/bin/sh\necho '${stackJson}'\n`, { mode: 0o755 });
+  const failDir = path.join(T, "gh-failing");
+  fs.mkdirSync(failDir);
+  fs.writeFileSync(path.join(failDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const layer = (group, n) => ({ group, ref: `wt/10.${group}`, base: "main", pr_url: `https://github.com/acme/acme/pull/${n}`, tip: "abc", merged: false });
+  const stackedLand = (slug, a, b) => {
+    const dir = mkTask(key, slug, { done: true });
+    land(dir, { policy: "pr", branch: "wt/10", head: HEAD, pr_url: `https://github.com/acme/acme/pull/${b}`, stack: 9, layers: [layer("A", a), layer("B", b)] });
+    return dir;
+  };
+  const originalPath = process.env.PATH;
+
+  process.env.PATH = `${ghDir}:${originalPath}`;
+  taskLib.closeTask({ taskDir: stackedLand("stack-merged", 21, 22), repoKeyObj: key });
+  const [merged] = byNumber(build(), 10);
+  check(merged.status === "done" && merged.status_source === "close", `a stack GitHub reports merged archives as done (${merged.status}, ${merged.status_source})`);
+  check(JSON.stringify(merged.layers.map((x) => [x.pr.merged, x.pr.merged_at])) === '[[true,"2026-12-10T10:00:00Z"],[true,"2026-12-11T10:00:00Z"]]', "its layers read merged with the merge dates");
+
+  process.env.PATH = `${failDir}:${originalPath}`;
+  let failed = null;
+  try { taskLib.closeTask({ taskDir: stackedLand("stack-gh-down", 31, 32), repoKeyObj: key }); } catch (err) { failed = err; }
+  process.env.PATH = originalPath;
+  const [down] = byNumber(build(), 11);
+  check(!failed && down.archived === true && down.status === "open" && down.layers.every((x) => x.pr.merged === false), `a failing gh still archives the stack, open (${failed ? failed.message : JSON.stringify([down.archived, down.status, down.layers.map((x) => x.pr)])})`);
 }
 
 // Reading changes nothing in the database.

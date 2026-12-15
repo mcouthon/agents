@@ -37,6 +37,7 @@ const T = process.env.AGENTS_TEST_TMP;
 const db = require("./lib/db");
 const taskLib = require("./lib/task");
 const derive = require("./lib/derive");
+const lands = require("./lib/lands");
 const { repoKey } = require("./lib/repo");
 const { POLICIES_PATH } = require("./lib/policy");
 
@@ -700,6 +701,78 @@ const headOf = (dir) => git(dir, "rev-parse", "HEAD");
   writeTr({ type: "last-prompt" }, { type: "cost-state" });
   check(derive.sessionState(unlit, { alive: true, zmxLive: false }) === "live",
     "D22: a bookkeeping-only tail with no markers reads live — the fresh pane keeps its bypass");
+}
+
+// ---------------------------------------------------------------- D23 merges the engine learns are recorded
+const prMergedOf = (taskId) => db.open().all("SELECT detail FROM events WHERE task_id = ? AND kind = 'pr_merged' ORDER BY id", taskId).map((r) => JSON.parse(r.detail));
+const prLand = (taskId, detail) => db.appendEvent({ kind: "land", taskId, detail: JSON.stringify({ policy: "pr", ...detail }) });
+const landsOf = (taskId) => {
+  const row = db.getTask(taskId);
+  return lands.build().lands.filter((l) => l.repo_key === row.repo_key && l.number === row.number);
+};
+
+{
+  const repo = makeRepo({ policy: "pr" });
+  const t = mkTask(repo, { branch: "wt/d23", checked: true });
+  commitIn(t.wtPath, "g.txt", "g\n", "work");
+  const row = db.getTask(t.taskId);
+  const merged = { number: 41, url: "https://github.com/acme/r/pull/41", mergedAt: "2026-12-10T10:00:00Z", headRefOid: "0".repeat(40) };
+  setGh(JSON.stringify([merged]));
+  const recencyBefore = JSON.stringify(db.intentRecency(t.taskId));
+
+  derive.landingOfTask(row, taskLib.readTaskJson(t.taskDir), { ignoreCache: true });
+  derive.landingOfTask(row, taskLib.readTaskJson(t.taskDir), { ignoreCache: true });
+  check(JSON.stringify(prMergedOf(t.taskId)) === JSON.stringify([{ pr_url: merged.url, number: 41, merged_at: merged.mergedAt }]),
+    `D23: a merged PR gh lists is recorded once however often the landing is derived (${JSON.stringify(prMergedOf(t.taskId))})`);
+  check(JSON.stringify(db.intentRecency(t.taskId)) === recencyBefore, "D23: recording a merge does not move the task's recency");
+
+  prLand(t.taskId, { branch: "wt/d23", pr_url: merged.url });
+  const [seen] = landsOf(t.taskId);
+  check(seen.pr.merged === true && seen.pr.merged_at === merged.mergedAt, `D23: the land history shows the PR merged at that instant (${JSON.stringify(seen.pr)})`);
+}
+
+// A stacked task's layer that GitHub reports merged, asked once, is merged with its date offline
+{
+  const repo = makeRepo({ policy: "pr" });
+  const t = mkTask(repo, { branch: "wt/d24", checked: true });
+  const layer = { group: "A", ref: "wt/d24.A", base: "main", pr_url: "https://github.com/acme/r/pull/52", tip: "abc" };
+  prLand(t.taskId, { branch: "wt/d24", head: headOf(t.wtPath), pr_url: layer.pr_url, layers: [layer] });
+  setGh(JSON.stringify({ state: "MERGED", mergedAt: "2026-12-11T08:30:00Z" }));
+  const row = db.getTask(t.taskId);
+
+  const landing = derive.landingOfTask(row, taskLib.readTaskJson(t.taskDir), { askGh: true, ignoreCache: true });
+  check(landing.state === "landed" && landing.proof === "stack", `D24: the merged layer lands the stack (${JSON.stringify(landing)})`);
+  clearLogs();
+  const [seen] = landsOf(t.taskId);
+  check(seen.layers[0].pr.merged === true && seen.layers[0].pr.merged_at === "2026-12-11T08:30:00Z" && ghLines().length === 0,
+    `D24: the history shows the layer merged with its date and asks no gh (${JSON.stringify(seen.layers[0].pr)})`);
+}
+
+// A stacked land with a stack number reads each layer's merge date from the stack API answer
+{
+  const repo = makeRepo({ policy: "pr" });
+  const t = mkTask(repo, { branch: "wt/d24s", checked: true });
+  const layer = { group: "A", ref: "wt/d24s.A", base: "main", pr_url: "https://github.com/acme/r/pull/62", tip: "abc" };
+  prLand(t.taskId, { branch: "wt/d24s", head: headOf(t.wtPath), pr_url: layer.pr_url, layers: [layer], stack: 9 });
+  setGh(JSON.stringify({ pull_requests: [{ number: 62, merged_at: "2026-12-12T09:15:00Z" }] }));
+
+  const landing = derive.landingOfTask(db.getTask(t.taskId), taskLib.readTaskJson(t.taskDir), { askGh: true, ignoreCache: true });
+  check(landing.state === "landed" && landing.proof === "stack", `D24s: the stack API's merged layer lands the stack (${JSON.stringify(landing)})`);
+  clearLogs();
+  const [seen] = landsOf(t.taskId);
+  check(seen.layers[0].pr.merged === true && seen.layers[0].pr.merged_at === "2026-12-12T09:15:00Z" && ghLines().length === 0,
+    `D24s: the history shows the layer merged at the stack API's date (${JSON.stringify(seen.layers[0].pr)})`);
+}
+
+// With no gh, nothing is recorded and the landing answers as before
+{
+  const repo = makeRepo({ policy: "pr" });
+  const t = mkTask(repo, { branch: "wt/d25", checked: true });
+  commitIn(t.wtPath, "h.txt", "h\n", "work");
+  process.env.PATH = PATH_NOGH;
+  const landing = derive.landingOfTask(db.getTask(t.taskId), taskLib.readTaskJson(t.taskDir), { ignoreCache: true });
+  process.env.PATH = PATH_GH;
+  check(landing.state === "unlanded" && prMergedOf(t.taskId).length === 0, `D25: with no gh the landing is unlanded and nothing is recorded (${JSON.stringify(landing)})`);
 }
 
 // ---------------------------------------------------------------- D21 reads write nothing
