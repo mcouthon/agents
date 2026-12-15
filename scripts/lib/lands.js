@@ -134,7 +134,7 @@ function statusOf(row, liveDirs, archiveStatus) {
   let view;
   try { view = require("./task").readTaskJson(row.task_dir); } catch { return { status: "open", status_source: "live" }; }
   const boundLive = liveDirs.get().has(path.resolve(row.task_dir));
-  return { status: require("./derive").taskStatusOf(row, view, { boundLive }), status_source: "live" };
+  return { status: require("./derive").taskStatusOf(row, view, { boundLive, offline: true }), status_source: "live" };
 }
 
 /** The live task dirs, read on first use so a window of archived lands never pays for it. */

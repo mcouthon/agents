@@ -531,7 +531,7 @@ function ghFailedOf(landEvent, reason) {
  * branch proofs (pr, rebase, squash) over a non-empty range, else unresolved
  * with its reason. Never called for a task with an unchecked phase.
  */
-function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh }) {
+function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh, offline }) {
   const tree = ctx.tree;
   if (landEvent && Array.isArray(landEvent.layers) && landEvent.layers.length > 0) return stackLanding(row, tree, landEvent, askGh);
   const push = pushProof(row, landEvent, originBase, tree);
@@ -544,7 +544,7 @@ function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh }) 
     if (count !== null && Number(count.trim()) > 0) {
       const range = `${originBase}..${branch.tip}`;
       // pr: a merged PR whose head is the tip, or whose later commits are upstream by patch
-      if (ctx.policy !== "direct") {
+      if (ctx.policy !== "direct" && !offline) {
         const gh = ghOnce(tree, ["pr", "list", "--head", branch.branch, "--state", "merged", "--limit", "20",
           "--json", "number,url,mergedAt,headRefOid"]);
         if (gh.timeout) return { state: "unresolved", reason: "timeout", ...ghFailedOf(landEvent, "timeout") };
@@ -614,12 +614,13 @@ function computeLanding(row, ctx, { landEvent, originBase, branchInfo, askGh }) 
  * newest intent event id and the branch tip (a landed proof keeps holding as
  * base moves forward); otherwise by those, the newest land event id, the
  * branch tip and `origin/<base>` (a force-pushed base is the one miss, and
- * the sweep recomputes what it touches). Only `askGh` lets a stacked task's landing ask GitHub
+ * the sweep recomputes what it touches). `offline` skips the GitHub read of a one-PR task, so the
+ * call neither reaches the network nor records a merge. Only `askGh` lets a stacked task's landing ask GitHub
  * whether its PRs merged — the one-task callers (`a next`, a task read) pass it; listings read
  * the land event's record, offline — and its answers cache apart from the offline ones.
  * @returns {{state: string, proof: string|null, reason: string|null, merged?: string[]}|null} null when a phase is unchecked
  */
-function landingOfTask(row, task, { ignoreCache, askGh } = {}) {
+function landingOfTask(row, task, { ignoreCache, askGh, offline } = {}) {
   const db = require("./db");
   const view = task || require("./task").readTaskJson(row.task_dir);
   if (!allChecked(view)) return null;
@@ -632,12 +633,12 @@ function landingOfTask(row, task, { ignoreCache, askGh } = {}) {
   if (hit !== undefined) return hit;
   const landEvent = db.lastLandEvent(row.id);
   const elseKey = ["landing", row.id, recency.id, landEvent ? landEvent.id : null,
-    branchInfo ? branchInfo.tip : null, ctx.originBase, Boolean(askGh)];
+    branchInfo ? branchInfo.tip : null, ctx.originBase, Boolean(askGh), Boolean(offline)];
   if (!ignoreCache) {
     const hit2 = cacheGet(elseKey);
     if (hit2 !== undefined) return hit2;
   }
-  const result = computeLanding(row, ctx, { landEvent, originBase: ctx.originBase, branchInfo, askGh });
+  const result = computeLanding(row, ctx, { landEvent, originBase: ctx.originBase, branchInfo, askGh, offline });
   if (result.state === "landed") cachePut(landedKey, result);
   const askedStack = askGh && result.merged && result.state !== "landed";
   if (!result.ghFailed && !askedStack) cachePut(elseKey, result);
@@ -672,9 +673,9 @@ function contextOf(row, view, opts = {}) {
  * A task's status word: `done` when every phase is checked and the landing is
  * landed, `in_progress` when a live session is bound, else `open`.
  */
-function taskStatusOf(row, task, { boundLive, ignoreCache, askGh } = {}) {
+function taskStatusOf(row, task, { boundLive, ignoreCache, askGh, offline } = {}) {
   const view = task || require("./task").readTaskJson(row.task_dir);
-  const landing = landingOfTask(row, view, { ignoreCache, askGh });
+  const landing = landingOfTask(row, view, { ignoreCache, askGh, offline });
   if (allChecked(view) && landing && landing.state === "landed") return "done";
   return boundLive ? "in_progress" : "open";
 }
@@ -862,5 +863,5 @@ module.exports = {
   phaseChecked, allChecked, currentPhaseOf,
   commitsSince, commitsAuthoredBetween, unlandedOf, branchOf, landingOfTask, contextOf,
   taskStatusOf, sessionState, needsInputFresh, liveModelOf, transcriptTailFacts, commitsInstantFor,
-  factsPath, invalidateTask, flushFacts, resetCache,
+  ghOnce, factsPath, invalidateTask, flushFacts, resetCache,
 };

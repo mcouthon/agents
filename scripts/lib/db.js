@@ -706,6 +706,18 @@ function recordPrMerged(row, { url, number, mergedAt }) {
   }
 }
 
+/** Records an archived task's status as backfilled, only while the task has no status record at all, so a status recorded at archive is never replaced. */
+function recordBackfilledStatus(row, status) {
+  const conn = write();
+  let recorded = false;
+  conn.tx(() => {
+    if (conn.get("SELECT 1 AS n FROM events WHERE task_id = ? AND kind = 'task_status'", row.id)) return;
+    appendEventOn(conn, { kind: "task_status", repoKey: row.repo_key, taskId: row.id, detail: JSON.stringify({ status, source: "backfill" }) });
+    recorded = true;
+  });
+  return recorded;
+}
+
 /** The refs of a task's stacked layers recorded merged since event `afterId` (the land that recorded them). */
 function mergedLayerRefs(taskId, afterId) {
   return write().all("SELECT detail FROM events WHERE task_id = ? AND kind = 'layer_merged' AND id > ?", taskId, afterId)
@@ -801,7 +813,7 @@ function describe() {
 
 module.exports = {
   SCHEMA_VERSION, UNINDEXED_ORD, INTENT_KINDS, CREATE_TABLES, CREATE_INDEXES, dbPath, open, close, locate, nodeSqliteOk,
-  appendEvent, appendEventIfFree, appendEventOn, maxEventId, lastEventAt, lastLandEvent, mergedLayerRefs, recordPrMerged,
+  appendEvent, appendEventIfFree, appendEventOn, maxEventId, lastEventAt, lastLandEvent, mergedLayerRefs, recordPrMerged, recordBackfilledStatus,
   listTasks, taskIdOf, findTask, getTask, maxTaskNumber, createTaskRow, upsertPhases, listPhases,
   insertCheckmark, checkmarkOf, checkmarksOf, setTaskWorktree, tasksOnWorktree, setTaskKnob,
   intentRecency, setTaskDisposition, markDeletedUnder,
