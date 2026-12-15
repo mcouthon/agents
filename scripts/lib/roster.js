@@ -109,6 +109,24 @@ function livenessFn(rows, zmx) {
 }
 
 /**
+ * The live sessions among the open session rows, from one liveness pass:
+ * `[{ row, live, zmxName, reg }]` plus the zmx warning when it degraded.
+ */
+function liveSessions(openRows) {
+  const { zmx, warning } = zmxForRead();
+  const liveOf = livenessFn(openRows, zmx);
+  const live = openRows.map((row) => ({ row, ...liveOf(row) })).filter((x) => x.live);
+  return { live, zmxWarning: warning };
+}
+
+/** The resolved dirs of the tasks that have a live session bound, from one liveness pass. */
+function liveTaskDirs() {
+  const openRows = require("./db").listSessions().filter((r) => !r.ended_at);
+  const { live } = liveSessions(openRows);
+  return new Set(live.filter((x) => x.reg.task_dir).map((x) => path.resolve(x.reg.task_dir)));
+}
+
+/**
  * zmxSessions() for a read view: on a zmx_timeout, degrade to pid-only liveness
  * (zmx null) and a warning; absent/failed zmx keeps today's null behavior; any
  * other error propagates. A read must answer; only a start and a resume refuse.
@@ -240,9 +258,7 @@ function build(opts = {}) {
   const openRows = sessionRows.filter((r) => !r.ended_at);
   const endedRows = sessionRows.filter((r) => r.ended_at);
   const resumeByDir = endedResumeMap(endedRows);
-  const { zmx, warning: zmxWarning } = zmxForRead();
-  const liveOf = livenessFn(openRows, zmx);
-  const live = openRows.map((r) => ({ row: r, ...liveOf(r) })).filter((x) => x.live);
+  const { live, zmxWarning } = liveSessions(openRows);
   live.sort((a, b) => String(b.reg.created_at || "").localeCompare(String(a.reg.created_at || "")));
 
   const tasks = [];
@@ -385,11 +401,9 @@ function taskDetail(taskDir, { repoKeyObj } = {}) {
   // the task's live session (the dispatch-origin rule), for the row, its status and the facts
   const sessionRows = db.listSessions();
   const openRows = sessionRows.filter((r) => !r.ended_at);
-  const { zmx, warning: zmxWarning } = zmxForRead();
-  const liveOf = livenessFn(openRows, zmx);
+  const { live, zmxWarning } = liveSessions(openRows);
   const here = path.resolve(row.task_dir);
-  const mine = openRows.map((r) => ({ r, ...liveOf(r) }))
-    .filter((x) => x.live && x.reg.task_dir && path.resolve(x.reg.task_dir) === here);
+  const mine = live.filter((x) => x.reg.task_dir && path.resolve(x.reg.task_dir) === here);
   const owner = mine.find((x) => x.reg.origin !== "dispatch") || mine[0] || null;
   const resumeByDir = endedResumeMap(sessionRows.filter((r) => r.ended_at));
 
@@ -532,4 +546,4 @@ function formatTask(row) {
   return lines.join("\n");
 }
 
-module.exports = { build, taskDetail, formatText, formatTask, regOfRow, livenessFn, goneRepos };
+module.exports = { build, taskDetail, formatText, formatTask, regOfRow, livenessFn, liveTaskDirs, goneRepos };
