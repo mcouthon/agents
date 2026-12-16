@@ -270,7 +270,6 @@ function makeHelperFixture() {
   const root = makeFixture();
   write(root, "scripts/bin/pane-send", "#!/usr/bin/env node\nconsole.log('pane-send from checkout');\n", 0o755);
   write(root, "scripts/bin/task-probe", "#!/usr/bin/env node\nconsole.log('task-probe from checkout');\n", 0o755);
-  write(root, "scripts/bin/brief", "#!/usr/bin/env node\nconsole.log('brief from checkout');\n", 0o755);
   git(root, "add", "-A");
   git(root, "commit", "-q", "-m", "helpers");
   return root;
@@ -281,7 +280,7 @@ function makeHelperFixture() {
   const src = makeHelperFixture();
   const home = mk("home");
   runHelper(src, home);
-  for (const name of ["pane-send", "task-probe", "brief"]) {
+  for (const name of ["pane-send", "task-probe"]) {
     const dest = path.join(home, ".local/bin", name);
     const st = exists(dest) ? fs.lstatSync(dest) : null;
     check(st !== null && !st.isSymbolicLink() && st.isFile(), `SH1: ~/.local/bin/${name} exists as a regular file (not a symlink)`);
@@ -320,12 +319,13 @@ function makeHelperFixture() {
   seedDeps(home);
   const r = installSh(home, [], repo, tasks);
   check(r.status === 0, `SH4: install.sh on the real repo exits 0 (${r.status})`);
-  for (const name of ["pane-send", "task-probe", "status-feed", "brief"]) {
+  for (const name of ["pane-send", "task-probe", "status-feed"]) {
     const dest = path.join(home, ".local/bin", name);
     const st = exists(dest) ? fs.lstatSync(dest) : null;
     check(st !== null && !st.isSymbolicLink() && st.isFile() && fs.readFileSync(dest, "utf8").includes("agents-helper-shim"),
       `SH4: ~/.local/bin/${name} is a marker shim (not a symlink)`);
   }
+  check(!exists(path.join(home, ".local/bin", "brief")), "SH4: no brief shim is installed (the brief is the state-manager tool)");
   // The checkout's files are unchanged (still the real scripts).
   check(fs.readFileSync(path.join(repo, "scripts/bin/pane-send"), "utf8").includes("require.main === module"),
     "SH4: the checkout's scripts/bin/pane-send is unchanged");
@@ -477,7 +477,7 @@ let seededHome = null;
 
 (async () => {
   const home = seededHome;
-  const EXPECTED = ["add_phases", "check_phase", "code_index_build", "code_index_status", "decide", "land", "note", "prime", "task_read"];
+  const EXPECTED = ["add_phases", "brief", "check_phase", "code_index_build", "code_index_status", "decide", "land", "note", "prime", "task_read"];
   const s = serverSession(home);
   await s.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "1" } });
   const listed = await s.rpc("tools/list", {});

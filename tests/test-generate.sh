@@ -2067,8 +2067,8 @@ done
   || fail "Scheduling tool grants drifted (see above)"
 
 # Test 106: the coordinator compiles and reads its brief: the precedence order opens
-# the file, spawn step 2 runs `brief`, the Records section has the brief.md bullet,
-# the launch-brief list carries the seat slice (`--for`), and the Lookout checks the
+# the file, spawn step 2 calls the `brief` tool, the Records section has the brief.md bullet,
+# the launch-brief list carries the seat slice, and the Lookout checks the
 # brief's freshness and returns an expired condition. Each phrase sits at its own place.
 t106_ok=true
 t106_gen="$SCRIPT_DIR/generated/claude/agents/coordinator.md"
@@ -2077,17 +2077,17 @@ t106_intro=$(awk '/^# Coordinator/ {on=1; next} /^## / {on=0} on' "$t106_gen" | 
 grep -qF "Precedence: the engine, the owner's recorded words, your records, your brief, a compaction summary." <<<"$t106_intro" \
   || { t106_ok=false; echo "  Test 106: coordinator.md lost the precedence order in its opening"; }
 t106_step2=$(sed -n '/^2\. Record the model/,/^3\. /p' "$t106_gen")
-grep -qF 'run `brief <your task dir>`' <<<"$t106_step2" \
-  || { t106_ok=false; echo "  Test 106: spawn step 2 does not run brief"; }
+grep -qF 'call the `brief` tool (compile)' <<<"$t106_step2" \
+  || { t106_ok=false; echo "  Test 106: spawn step 2 does not call the brief tool"; }
 t106_records=$(sed -n '/^## Records/,/^## Self-care/p' "$t106_gen")
 grep -q '^- brief.md:' <<<"$t106_records" \
   || { t106_ok=false; echo "  Test 106: the Records section lost the brief.md bullet"; }
 t106_briefs=$(sed -n '/^## Briefs you write/,$p' "$t106_gen")
-grep -qF -- '--for <task dir>' <<<"$t106_briefs" \
+grep -qF -- "slice for <task dir>" <<<"$t106_briefs" \
   || { t106_ok=false; echo "  Test 106: the launch-brief list does not carry the seat slice"; }
-[[ $(grep -cF -- '--for <task dir>' "$t106_gen") -eq 1 ]] \
+[[ $(grep -cF -- "slice for <task dir>" "$t106_gen") -eq 1 ]] \
   || { t106_ok=false; echo "  Test 106: the seat slice is named outside the launch-brief list"; }
-grep -qF 'brief <home> --check' "$t106_look" && grep -qF 'passes its expiry' "$t106_look" \
+grep -qF 'the `brief` tool in check mode' "$t106_look" && grep -qF 'mcp__state-manager__brief' "$t106_look" && grep -qF 'passes its expiry' "$t106_look" \
   || { t106_ok=false; echo "  Test 106: lookout.md lost the brief freshness check or the expiry clause"; }
 [[ "$t106_ok" == true ]] && pass "Brief wiring: precedence, spawn step, Records bullet, seat slice, Lookout check" \
   || fail "Brief wiring drifted (see above)"

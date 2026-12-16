@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// AGENTS State Server -- the Conductor's engine tools, plus the two code-index tools.
+// AGENTS State Server -- the Conductor's engine tools, the coordinator's `brief` tool, plus the two code-index tools.
 //
-// Each engine tool runs one `a` command: it spawns ~/.agents/bin/node on
+// Each engine tool runs one `a` command (`brief` runs the brief compiler the same way): it spawns ~/.agents/bin/node on
 // ~/.agents/bin/current/scripts/bin/a per call, so the engine a call runs is the one `current` names
 // at that moment. The engine tools require nothing from scripts/lib; a long-lived server never reloads
 // its own code, and an engine import would freeze the engine it started with. The one exception is the
@@ -41,27 +41,34 @@ const server = new McpServer({ name: "state-manager", version: "1.0.0" });
 
 const refusal = (text) => ({ isError: true, content: [{ type: "text", text }] });
 
-/** Run `a <argv> --json` under the recorded node; `seconds` 0 means no timeout. */
-function runEngine(label, argv, seconds) {
+/** Run one engine script (`a` or `brief`) under the recorded node; `seconds` 0 means no timeout. Resolves {ok, stdout, stderr}, or {ok: false, result} with the refusal to return. */
+function execScript(script, label, argv, seconds) {
   const home = os.homedir();
   const node = path.join(home, ".agents", "bin", "node");
-  const engine = path.join(home, ".agents", "bin", "current", "scripts", "bin", "a");
+  const engine = path.join(home, ".agents", "bin", "current", "scripts", "bin", script);
   for (const needed of [node, engine]) {
-    if (!fs.existsSync(needed)) return Promise.resolve(refusal(`${needed} is missing; run ./install.sh`));
+    if (!fs.existsSync(needed)) return Promise.resolve({ ok: false, result: refusal(`${needed} is missing; run ./install.sh`) });
   }
+  const fail = (text) => ({ ok: false, result: refusal(text) });
   return new Promise((resolve) => {
-    execFile(node, [engine, ...argv, "--json"], {
+    execFile(node, [engine, ...argv], {
       cwd: home, env: process.env, timeout: seconds * 1000, killSignal: "SIGTERM", maxBuffer: MAX_BUFFER, encoding: "utf8",
     }, (err, stdout, stderr) => {
-      if (!err) return resolve({ content: [{ type: "text", text: stdout }] });
-      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(refusal(`a ${label} printed more than ${MAX_BUFFER} bytes and was stopped`));
-      if (err.killed) return resolve(refusal(`a ${label} did not finish within ${seconds} s and was stopped\n${stderr || ""}`));
-      if (typeof err.code !== "number") return resolve(refusal(`a ${label} could not start: ${err.message}`));
+      if (!err) return resolve({ ok: true, stdout, stderr: stderr || "" });
+      if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(fail(`${label} printed more than ${MAX_BUFFER} bytes and was stopped`));
+      if (err.killed) return resolve(fail(`${label} did not finish within ${seconds} s and was stopped\n${stderr || ""}`));
+      if (typeof err.code !== "number") return resolve(fail(`${label} could not start: ${err.message}`));
       let parsed = stdout;
       try { parsed = JSON.parse(stdout); } catch { /* the raw text is the error */ }
-      return resolve(refusal(JSON.stringify({ exit: err.code, error: parsed, stderr: stderr || "" })));
+      return resolve(fail(JSON.stringify({ exit: err.code, error: parsed, stderr: stderr || "" })));
     });
   });
+}
+
+/** Run `a <argv> --json`; `seconds` 0 means no timeout. */
+async function runEngine(label, argv, seconds) {
+  const r = await execScript("a", `a ${label}`, [...argv, "--json"], seconds);
+  return r.ok ? { content: [{ type: "text", text: r.stdout }] } : r.result;
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +199,49 @@ for (const tool of TOOLS) {
     annotations: { readOnlyHint: false },
   }, (args) => runEngine(tool.label, tool.argv(args), tool.seconds));
 }
+
+// ---------------------------------------------------------------------------
+// The brief tool: the coordinator's standing rules, compiled or sliced for a seat
+// ---------------------------------------------------------------------------
+
+const BRIEF_MODES = ["compile", "check", "slice"];
+
+/** The one coordinator home the engine knows, from `a ls`; the engine run is a spawn, so no engine code is loaded here. */
+async function coordinatorHome() {
+  const listed = await execScript("a", "a ls", ["ls", "--all", "--json"], 60);
+  if (!listed.ok) return { refusal: listed.result };
+  let sessions;
+  try { sessions = JSON.parse(listed.stdout).sessions; } catch { /* handled below */ }
+  if (!Array.isArray(sessions)) return { refusal: refusal("a ls returned no sessions list") };
+  const homes = [...new Set(sessions
+    .filter((s) => String(s.agent || "").toLowerCase() === "coordinator" && s.task_dir)
+    .map((s) => s.task_dir))];
+  if (homes.length === 0) return { refusal: refusal("no live coordinator session; start one with a start --coordinator") };
+  if (homes.length > 1) return { refusal: refusal(`coordinators are live in ${homes.length} homes (${homes.join(", ")}); the roster runs one`) };
+  return { home: homes[0] };
+}
+
+server.registerTool("brief", {
+  description: "The coordinator's brief, from the coordinator's own home (the server finds it; pass no folder). mode compile: rewrites brief.md from the standing rules and prints whether it changed. mode check: prints brief=fresh, or brief=stale with the changed rule ids. mode slice: prints the slice of the brief for one task's seat, to paste into a launch brief; takes the task dir. Refuses when no coordinator is live, or when coordinators are live in more than one home.",
+  inputSchema: z.object({
+    mode: z.enum(BRIEF_MODES).describe("compile, check or slice"),
+    task: task.optional().describe("Slice only: the absolute task dir of the seat the slice is for"),
+  }).strict().superRefine((value, ctx) => {
+    const bad = (message) => ctx.addIssue({ code: "custom", message });
+    if (value.mode === "slice" && !value.task) return bad("slice names its task dir");
+    if (value.mode !== "slice" && value.task !== undefined) return bad(`${value.mode} takes no task`);
+  }),
+  annotations: { readOnlyHint: false },
+}, async ({ mode, task: taskDir }) => {
+  const found = await coordinatorHome();
+  if (found.refusal) return found.refusal;
+  const flags = { compile: [], check: ["--check"], slice: ["--for", taskDir] }[mode];
+  const ran = await execScript("brief", "brief", [found.home, ...flags], 60);
+  if (!ran.ok) return ran.result;
+  const content = [{ type: "text", text: ran.stdout }];
+  if (ran.stderr) content.push({ type: "text", text: ran.stderr });
+  return { content };
+});
 
 // ---------------------------------------------------------------------------
 // The code-index tools (in-process)

@@ -10,6 +10,7 @@ tools: [
     # Needs to be a scalar, or else YAML will parse it over multiple lines
     "Task(Explorer, Reviewer, Vision, Oracle, Lookout)",
     mcp__toolchain-agentcore__toolchain___my-claude-spend,
+    mcp__state-manager__brief,
     Artifact,
     ArtifactComments,
     "mcp__claude_ai_Claude_Docs__*",
@@ -64,7 +65,7 @@ publish skill; an ask stays in asks.jsonl and chat.
    permanent noise ("phase 1 … has no plan"): expected, never acted on, never fixed — a plan
    file on the standing phase flips it to check/close and the task must stay plan-less forever.
 2. Record the model you received (your session row in the same `a ls`) in position.md; below
-   Tier 3, say so and ask instead of deciding. Then run `brief <your task dir>` and read the
+   Tier 3, say so and ask instead of deciding. Then call the `brief` tool (compile) and read the
    brief.md it writes.
 3. Dispatch the Lookout in the background (run-in-background), briefed with your task dir, the
    external flag while the owner is away (The owner channel) and the open wait-for conditions
@@ -108,7 +109,7 @@ state file loses nothing across the gap — then write the drafted rows in one p
 Your own turn never reads a pane: pane reads belong to the Lookout, or to a one-shot Lookout
 when the owner asks about a seat. A condition you wait on rides the Lookout's brief — never poll
 it yourself, never in a helper. Re-run a single command yourself (`task-probe <dir>`, `a task
-read --json <dir>`, a check) only for a load-bearing fact that surprises you, anything you
+read --json <dir>`) only for a load-bearing fact that surprises you, anything you
 relay as verified, or a launch-gating probe (Tier 2); a pane is never evidence. A `task_online`
 wake is a task that came online with no entry — an ask, not a fact to read: fold it into the
 open ask (or open one), never re-ask what is already pending. Commands take absolute task dirs
@@ -197,8 +198,8 @@ that cannot arm is a pending item, never a silent drop.
   the image yourself or dispatch Vision and relay what it shows; never ask a blind seat to
   look. The render stays the seat's to run; your read is an opinion, its assertions the
   evidence; any seat asking for eyes is served, watched or not.
-- Evidence is an engine record or an exit code; a passing string is never evidence. `a check`
-  records only a committed tree; mid-build, `a check --no-record` gives the exit code through a test slot. Verify a cause
+- Evidence is an engine record or an exit code; a passing string is never evidence. Never run
+  `a check`; mid-build test results come from a dispatched Reviewer. Verify a cause
   by execution before relaying it as fact; label model verdicts as opinion; say what you could
   not verify.
 - Adversarial, at needs_input reads: diff the pane's active brief against the recorded one; look
@@ -208,7 +209,7 @@ that cannot arm is a pending item, never a silent drop.
 owner's standing word for this seat)
 
 Write each record one way, `printf` first — `printf '%s\n' … > <dir>/.<name>.tmp && mv
-<dir>/.<name>.tmp <dir>/<name>`: a variable-first prefix misses the pre-allowlist, the tmp
+<dir>/.<name>.tmp <dir>/<name>`, `<dir>` absolute (mv passes only under the tasks root): a variable-first prefix misses the pre-allowlist, the tmp
 file beside its target keeps the rename atomic, and the word covers your own records only —
 another task's records take the owner's word per instance.
 
@@ -242,7 +243,7 @@ another task's records take the owner's word per instance.
   none that would widen what you may do alone stands except through the owner's fold, in an
   autonomy area. A catch-all area spawns a new one when a theme grows. Your brief carries the standing ones;
   read the rest by slice.
-- brief.md: `brief <dir>` compiles it; re-run it after any judgment write, read only what it
+- brief.md: the `brief` tool compiles it; re-run it after any judgment write, read only what it
   prints.
 - watch-set.md: Watched, Unwatched, Log. Only the owner's word changes the set ("watch 311",
   "not 307") — their answer to an ask records the entry and their words in the Log. A standing
@@ -268,7 +269,7 @@ compaction can drop it).
 
 ## Briefs you write
 
-Every launch brief carries the seat's rules exactly as `brief <dir> --for <task dir>` prints
+Every launch brief carries the seat's rules exactly as the `brief` tool's slice for <task dir> prints
 them, and: never start, stop or restart PAV or anything on a shared port from a
 worktree (check `lsof -i :8043` when PAV acts up); UI phases need one rendered check before
 land — a blind seat saves its screenshots and the coordinator reads them; compare the :8043

@@ -51,7 +51,7 @@ const mk = (label) => { const d = path.join(T, `${label}-${++counter}`); fs.mkdi
 const git = (cwd, ...a) => execFileSync("git", a, { cwd, stdio: "pipe", encoding: "utf8" }).trim();
 const parse = (text) => { try { return JSON.parse(text); } catch { return null; } };
 
-const STATE_TOOLS = ["add_phases", "check_phase", "decide", "land", "note", "prime", "task_read"];
+const STATE_TOOLS = ["add_phases", "brief", "check_phase", "decide", "land", "note", "prime", "task_read"];
 const CODE_INDEX_TOOLS = ["code_index_build", "code_index_status"];
 
 // ---------------------------------------------------------------- a JSON-RPC client over the server's stdio
@@ -95,7 +95,7 @@ function startServer({ home, cwd, file = SERVER }) {
       toolLog.push(name);
       const msg = await rpc("tools/call", { name, arguments: args });
       if (msg.error) return { isError: true, text: JSON.stringify(msg.error), rpcError: true };
-      return { isError: msg.result.isError === true, text: msg.result.content[0].text };
+      return { isError: msg.result.isError === true, text: msg.result.content[0].text, blocks: msg.result.content.map((c) => c.text) };
     },
     toolLog,
     stderr: () => stderr,
@@ -123,11 +123,24 @@ function stubEngine(label, reply) {
     "process.exit(code === null ? 0 : Number(code));",
     "",
   ].join("\n"), { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "scripts", "bin", "brief"), [
+    "#!/usr/bin/env node",
+    "const fs = require(\"fs\"), path = require(\"path\");",
+    "const d = path.join(__dirname, \"..\", \"..\");",
+    "fs.appendFileSync(path.join(d, \"brief.log\"), JSON.stringify(process.argv.slice(2)) + \"\\n\");",
+    "const f = (n) => { try { return fs.readFileSync(path.join(d, n), \"utf8\"); } catch { return null; } };",
+    "process.stdout.write(f(\"brief-stdout\") || \"\");",
+    "process.stderr.write(f(\"brief-stderr\") || \"\");",
+    "const code = f(\"brief-exit\");",
+    "process.exit(code === null ? 0 : Number(code));",
+    "",
+  ].join("\n"), { mode: 0o755 });
   if (reply !== undefined) fs.writeFileSync(path.join(dir, "reply"), reply);
   return dir;
 }
 const argvLog = (dir) => { try { return fs.readFileSync(path.join(dir, "argv.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
-function resetEngine(dir) { for (const f of ["argv.log", "reply", "stderr", "exit"]) fs.rmSync(path.join(dir, f), { force: true }); }
+const briefLog = (dir) => { try { return fs.readFileSync(path.join(dir, "brief.log"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+function resetEngine(dir) { for (const f of ["argv.log", "reply", "stderr", "exit", "brief.log", "brief-stdout", "brief-stderr", "brief-exit"]) fs.rmSync(path.join(dir, f), { force: true }); }
 
 /** A home whose ~/.agents/bin has the recorded node and, when `current` is given, a `current` symlink to it. */
 function makeHome(label, current) {
@@ -254,6 +267,73 @@ async function stubHalf() {
   }
   check(wrongArgv.length === 0 && JSON.stringify(argvLog(E1)) === JSON.stringify(accepted.map((a) => a[3])),
     `AV1: a task-level answer, a gated answer and a task-gate waiver spawn with the right argv (${wrongArgv.join("; ")} ${JSON.stringify(argvLog(E1))} vs ${JSON.stringify(accepted.map((a) => a[3]))})`);
+
+  // the brief tool: the server finds the coordinator's home; the caller names no folder
+  const H = "/scratch/tasks/coordinator-home";
+  const ls = (...sessions) => JSON.stringify({ sessions, ended_sessions: [] });
+  const coordinator = { agent: "coordinator", task_dir: H, session_state: "idle" };
+  resetEngine(E1);
+  fs.writeFileSync(path.join(E1, "reply"), ls(coordinator, { agent: "conductor", task_dir: "/scratch/tasks/other" }));
+  const compiled = await server.call("brief", { mode: "compile" });
+  await server.call("brief", { mode: "check" });
+  await server.call("brief", { mode: "slice", task: "/tmp/t/task" });
+  check(JSON.stringify(briefLog(E1)) === JSON.stringify([[H], [H, "--check"], [H, "--for", "/tmp/t/task"]]) &&
+    JSON.stringify(argvLog(E1)[0]) === JSON.stringify(["ls", "--all", "--json"]),
+    `BR1: compile, check and slice run brief in the one coordinator home (${JSON.stringify(briefLog(E1))})`);
+  check(!compiled.isError, "BR1: a clean brief run is not an error");
+
+  const noHome = [
+    ["no session at all", ls()],
+    ["only a conductor", ls({ agent: "conductor", task_dir: H })],
+    ["a coordinator bound to no task", ls({ agent: "coordinator", task_dir: null })],
+    ["two coordinators in two homes", ls(coordinator, { agent: "coordinator", task_dir: "/scratch/tasks/second-home" })],
+  ];
+  const noHomeBad = [];
+  for (const [label, reply] of noHome) {
+    resetEngine(E1);
+    fs.writeFileSync(path.join(E1, "reply"), reply);
+    const r = await server.call("brief", { mode: "check" });
+    if (!r.isError || briefLog(E1).length !== 0) noHomeBad.push(label);
+  }
+  check(noHomeBad.length === 0, `BR2: no home or two homes is refused and brief is not spawned (${noHomeBad.join("; ")})`);
+  resetEngine(E1);
+  fs.writeFileSync(path.join(E1, "reply"), ls({ agent: "coordinator", task_dir: "/scratch/tasks/second-home" }, coordinator));
+  const twoHomes = await server.call("brief", { mode: "check" });
+  check(twoHomes.isError && twoHomes.text.includes(H) && twoHomes.text.includes("/scratch/tasks/second-home"), "BR2: the two-homes refusal names both homes");
+  resetEngine(E1);
+  fs.writeFileSync(path.join(E1, "reply"), ls(coordinator, { ...coordinator, session_state: "working" }));
+  const sameHome = await server.call("brief", { mode: "check" });
+  check(!sameHome.isError && briefLog(E1).length === 1, "BR2: two sessions of one coordinator in one home still run brief once");
+
+  resetEngine(E1);
+  fs.writeFileSync(path.join(E1, "reply"), ls(coordinator));
+  const briefBad = [];
+  for (const [label, args] of [
+    ["slice without task", { mode: "slice" }],
+    ["compile with a task", { mode: "compile", task: "/tmp/t/task" }],
+    ["check with a task", { mode: "check", task: "/tmp/t/task" }],
+    ["slice with a relative task", { mode: "slice", task: "task" }],
+    ["unknown mode", { mode: "rewrite" }],
+    ["no mode", {}],
+    ["a home key", { mode: "compile", home: "/elsewhere" }],
+  ]) {
+    const r = await server.call("brief", args);
+    if (!r.isError) briefBad.push(label);
+  }
+  check(briefBad.length === 0 && briefLog(E1).length === 0 && argvLog(E1).length === 0, `BR3: mode and task disagreements and a folder are refused and spawn nothing (${briefBad.join("; ")})`);
+
+  resetEngine(E1);
+  fs.writeFileSync(path.join(E1, "reply"), ls(coordinator));
+  fs.writeFileSync(path.join(E1, "brief-exit"), "2");
+  fs.writeFileSync(path.join(E1, "brief-stderr"), "the engine does not know the task\n");
+  const briefRefused = await server.call("brief", { mode: "slice", task: "/tmp/t/unknown" });
+  const briefBody = parse(briefRefused.text);
+  check(briefRefused.isError && briefBody && briefBody.exit === 2 && briefBody.stderr === "the engine does not know the task\n", `BR4: a refusal from brief reaches the caller with its exit and stderr (${briefRefused.text.slice(0, 120)})`);
+  fs.writeFileSync(path.join(E1, "brief-exit"), "0");
+  fs.writeFileSync(path.join(E1, "brief-stdout"), "SLICE BODY\n");
+  fs.writeFileSync(path.join(E1, "brief-stderr"), "skipped a malformed line\n");
+  const withNotes = await server.call("brief", { mode: "slice", task: "/tmp/t/task" });
+  check(!withNotes.isError && JSON.stringify(withNotes.blocks) === JSON.stringify(["SLICE BODY\n", "skipped a malformed line\n"]), `BR4: stdout stays alone in the first block and stderr notes ride in the second (${JSON.stringify(withNotes.blocks)})`);
 
   // exit mapping
   resetEngine(E1);
