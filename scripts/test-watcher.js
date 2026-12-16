@@ -381,8 +381,8 @@ async function AW1() {
     "AW1: one tick writes a fresh heartbeat into the home's watcher.json");
   check(st.ticks === 1 && st.pav === "unconfigured",
     `AW1: the first tick counts one beat and an unconfigured PAV fact (${JSON.stringify([st.ticks, st.pav])})`);
-  check(relayMessages().length === 0,
-    "AW1: away off relays nothing — the relay leg stays away-gated");
+  check(relayMessages().length === 1 && relayMessages()[0].includes("the coordinator was down; the watcher started a fresh one") && !relayMessages()[0].includes("a pending"),
+    `AW1: away off relays no pending — the relay leg stays away-gated; the down leg says it started a fresh one (${JSON.stringify(relayMessages())})`);
   check(launchCalls.length === 1
     && JSON.stringify(launchCalls[0]) === JSON.stringify(["restart", coord.sid, "--json", "--no-attach"]),
     `AW1: the down home renews with the owner present — one launch through the restart verb (${JSON.stringify(launchCalls)})`);
@@ -827,17 +827,17 @@ async function AW13b() {
 async function AW13c() {
   const w = fixtureWorld("aw13c");
   plant("coordinator", { task: w.home, ended: true });
-  plant("coordinator", { task: w.alpha, ended: true }); // a second home the tick also serves
-  setLive([]);
-  plantState(w.alpha, { heartbeat: new Date().toISOString() });
-  const sweep = (args) => {
-    launchCalls.push(args);
-    if (args[0] === "restart") db.open().run("DELETE FROM sessions WHERE task_dir = ?", w.alpha);
-    return { code: 0, typed: null };
-  };
-  tick({ launch: sweep });
-  check(launchCalls.length === 2
-    && JSON.stringify(launchCalls[1]) === JSON.stringify(["start", w.alpha, "--coordinator", "--json", "--no-attach"]),
+  const watched = plant("conductor", { task: w.alpha });
+  setLive([watched.name]);
+  pending(watched.dir, "a pending while the owner is away");
+  awayOn(w.home);
+  plantState(w.home, { heartbeat: new Date().toISOString() });
+  const sweepJs = path.join(cur.root, "sweep.js");
+  fs.writeFileSync(sweepJs, `require(${JSON.stringify(path.join(__dirname, "lib", "db"))}).open().run("DELETE FROM sessions WHERE agent = 'coordinator'");\n`);
+  writeCfg({ watcher: { relay: `${relayStub}; ${process.execPath} ${sweepJs}` } }); // the relay is the last moment before the launch decision
+  tick();
+  check(launchCalls.length === 1
+    && JSON.stringify(launchCalls[0]) === JSON.stringify(["start", w.home, "--coordinator", "--json", "--no-attach"]),
     `AW13c: a swept home the state remembers renews through a cold start (${JSON.stringify(launchCalls)})`);
 }
 
@@ -1118,6 +1118,99 @@ async function AW15() {
   check(stateOf(w.home).deaf === null, "AW15: deaf stays null");
 }
 
+// AW16: always one, in one home — with two remembered homes both down, one launch for the home of the
+// newest coordinator registration; a live coordinator anywhere means no launch at all.
+async function AW16() {
+  const w = fixtureWorld("aw16");
+  plant("coordinator", { task: w.alpha, ended: true });
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // created_at is ms-resolution: two back-to-back plants can tie
+  const newer = plant("coordinator", { task: w.home, ended: true });
+  setLive([]);
+  tick();
+  check(launchCalls.length === 1 && JSON.stringify(launchCalls[0]) === JSON.stringify(["restart", newer.sid, "--json", "--no-attach"]),
+    `AW16: two down homes launch once, for the newest registration's home (${JSON.stringify(launchCalls)})`);
+  check(stateOf(w.alpha).lastLaunch === null && Boolean(stateOf(w.alpha).heartbeat),
+    "AW16: the other home launches nothing and keeps its beat");
+
+  const w2 = fixtureWorld("aw16b");
+  plant("coordinator", { task: w2.alpha, ended: true });
+  const live = plant("coordinator", { task: w2.home });
+  setLive([live.name]);
+  tick();
+  check(launchCalls.length === 0, `AW16: a live coordinator in one home means no launch for the other (${JSON.stringify(launchCalls)})`);
+}
+
+// AW17: the owner's hold — nothing launches while it stands, the away leg's deaf-seat replacement
+// included; once a start lifts it, the next tick with no coordinator launches.
+async function AW17() {
+  const w = fixtureWorld("aw17");
+  const holdFile = path.join(cur.root, "coordinator.held");
+  process.env.AGENTS_COORDINATOR_HOLD = holdFile;
+  try {
+    const holdLib = require("./lib/hold");
+    plant("coordinator", { task: w.home, ended: true });
+    setLive([]);
+    holdLib.set(w.home);
+    tick();
+    check(launchCalls.length === 0 && stateOf(w.home).lastLaunch === null, `AW17: a held coordinator is not started (${JSON.stringify(launchCalls)})`);
+
+    const w2 = fixtureWorld("aw17b");
+    const coord = plant("coordinator", { task: w2.home, transcript: plantTranscript(dayOldRows()) });
+    const watched = plant("conductor", { task: w2.alpha });
+    setLive([coord.name, watched.name]);
+    setPane(PANE_VT(VT_SUGGEST_LINE));
+    pending(watched.dir, "a pending the held coordinator cannot hear");
+    awayOn(w2.home);
+    cfgRelay();
+    holdLib.set(w2.home);
+    tick();
+    check(launchCalls.length === 0, `AW17: a held, deaf coordinator is not replaced either (${JSON.stringify(launchCalls)})`);
+    holdLib.lift();
+    tick();
+    check(launchCalls.length === 1, `AW17: the same deaf coordinator is replaced once the hold is lifted (${JSON.stringify(launchCalls)})`);
+
+    const w3 = fixtureWorld("aw17c");
+    plant("coordinator", { task: w3.home, ended: true });
+    setLive([]);
+    holdLib.set(w3.home);
+    holdLib.lift();
+    tick();
+    check(launchCalls.length === 1, `AW17: after the hold is lifted the next tick with no coordinator launches (${launchCalls.length})`);
+  } finally {
+    delete process.env.AGENTS_COORDINATOR_HOLD;
+  }
+}
+
+// AW18: a failing start backs off — retries wait 15, 30, then 60 minutes, each attempt sends one line naming the
+// next wait, and a launch that works resets the wait and says a fresh one started.
+async function AW18() {
+  const w = fixtureWorld("aw18");
+  plant("coordinator", { task: w.home, ended: true });
+  setLive([]);
+  cfgRelay();
+  const failing = (args) => { launchCalls.push(args); return { code: 2, typed: "coordinator_live" }; };
+  const ago = (mins) => plantState(w.home, { ...stateOf(w.home), lastLaunch: { ...stateOf(w.home).lastLaunch, at: new Date(Date.now() - mins * 60000).toISOString() } });
+  tick({ launch: failing });
+  tick({ launch: failing });
+  check(launchCalls.length === 1, `AW18: a failed start is not retried on the next tick (${launchCalls.length})`);
+  ago(16);
+  tick({ launch: failing });
+  check(launchCalls.length === 2 && stateOf(w.home).downFails === 2, `AW18: the first retry comes after 15 minutes (${launchCalls.length}, downFails ${stateOf(w.home).downFails})`);
+  ago(16);
+  tick({ launch: failing });
+  check(launchCalls.length === 2, "AW18: the second retry waits longer than 16 minutes");
+  ago(31);
+  tick({ launch: failing });
+  check(launchCalls.length === 3 && stateOf(w.home).downFails === 3, `AW18: the second retry comes after 30 minutes (${launchCalls.length})`);
+  ago(61);
+  tick();
+  const lines = relayMessages();
+  check(launchCalls.length === 4 && stateOf(w.home).downFails === 0, `AW18: the third retry comes after 60 minutes and a working launch resets the wait (${launchCalls.length}, downFails ${stateOf(w.home).downFails})`);
+  check(lines.length === 4 && lines[0].includes("next try in 15 min") && lines[1].includes("next try in 30 min") && lines[2].includes("next try in 60 min")
+    && lines[0].includes("coordinator_live") && lines[0].includes("`a stop` keeps it down") && lines[3].includes("started a fresh one"),
+    `AW18: one line per attempt, naming the next wait and then the fresh start (${JSON.stringify(lines)})`);
+}
+
 const SCENARIOS = [
   ["AW1", AW1], ["AW2", AW2], ["AW3", AW3], ["AW4", AW4], ["AW5", AW5],
   ["AW6", AW6], ["AW7", AW7], ["AW8", AW8], ["AW9", AW9], ["AW10", AW10], ["AW11", AW11],
@@ -1125,6 +1218,7 @@ const SCENARIOS = [
   ["AW13e", AW13e], ["AW13f", AW13f], ["AW13g", AW13g],
   ["AW14a", AW14a], ["AW14b", AW14b], ["AW14c", AW14c], ["AW14d", AW14d],
   ["AW14e", AW14e], ["AW14f", AW14f], ["AW14g", AW14g], ["AW15", AW15],
+  ["AW16", AW16], ["AW17", AW17], ["AW18", AW18],
 ];
 
 async function scenarios() {

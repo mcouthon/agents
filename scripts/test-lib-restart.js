@@ -36,7 +36,7 @@
   for (const k of ["AGENTS_SESSION_DIR", "AGENTS_SESSION_ID", "AGENTS_NODE", "AGENTS_HOOKS_OFF", "AGENTS_TEST_SKIP_IDENTITY",
     "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "ZMX_SESSION", "VIRTUAL_ENV", "POETRY_ACTIVE", "STUB_ZMX_EXIT", "STUB_CLAUDE_EXIT",
     "AGENTS_RESTART_EXIT_TIMEOUT_MS", "AGENTS_RESTART_FLUSH_TIMEOUT_MS", "AGENTS_RESTART_KILL_GRACE_MS",
-    "ZMX_SEND_ENDS", "STUB_ZMX_KILL_EXIT", "STUB_ZMX_KILL_PLAIN_EXIT",
+    "ZMX_SEND_ENDS", "STUB_ZMX_RUN_EXIT", "STUB_ZMX_KILL_EXIT", "STUB_ZMX_KILL_PLAIN_EXIT",
     "STUB_ZMX_HISTORY_EXIT", "STUB_ZMX_SEND_EXIT"]) delete process.env[k];
 })();
 
@@ -89,11 +89,13 @@ fs.writeFileSync(path.join(stubBin, "zmx"), [
   '    echo "cwd $PWD" >> "$ZMX_LOG"',
   '    if [ -n "${STUB_ZMX_SEND_EXIT:-}" ]; then exit "$STUB_ZMX_SEND_EXIT"; fi',
   '    printf \'%s\\n\' "$text" >> "${ZMX_SEND_LOG:?ZMX_SEND_LOG not set}"',
+  '    if [ -f "${AGENTS_COORDINATOR_HOLD:-/nonexistent}" ]; then echo held >> "$ZMX_SEND_LOG.held"; fi',
   '    if [ "${ZMX_SEND_ENDS:-0}" = "1" ] && [ "$text" = "$(printf \'\\r\')" ]; then drop "$2"; fi',
   "    exit 0 ;;",
   "  run)",
     '    printf \'%s\\n\' "$@" >> "$ZMX_LOG"',
     '    echo "cwd $PWD" >> "$ZMX_LOG"',
+    '    if [ -n "${STUB_ZMX_RUN_EXIT:-}" ]; then exit "$STUB_ZMX_RUN_EXIT"; fi',
     '    printf \'name=%s\\tpid=1\\tclients=0\\tcreated=1\\tcwd=/tmp\\n\' "$2" >> "${ZMX_LIST_FILE:?ZMX_LIST_FILE not set}"',
     // The SessionStart hook's shape: the pane's boot lands the transcript
     // path on the registration claiming the pane (absent only — a planted
@@ -528,6 +530,158 @@ fixture("r14");
     "R14: nothing was sent or killed — the refusal fires before the end");
   check(readReg(c.dir).ended_at === undefined && fs.readFileSync(process.env.ZMX_LIST_FILE, "utf8").includes(`name=${c.name}`),
     "R14: the target coordinator stays live — ended with no replacement is the one outcome this verb must never produce");
+}
+
+// ---------------------------------------------------------------- R14b: another live coordinator — the pre-check refuses before anything ends
+fixture("r14b");
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  const other = plant("coordinator", { task: cur.tasks[2] });
+  setZmx([zl(c.name), zl(other.name)]);
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cli(["restart", c.sid, "--json"]);
+  check(r.status === 2 && errCode(r) === "coordinator_live" && r.err.includes(other.id8) && String(errJson(r).remedy).includes(`a restart ${other.id8}`),
+    `R14b: a second live coordinator refuses with coordinator_live naming it and the restart remedy (${r.status}: ${r.err.trim().slice(0, 200)})`);
+  check(sendArgvs().length === 0 && killArgvs().length === 0,
+    "R14b: nothing was sent or killed — the refusal fires before the end");
+  check(readReg(c.dir).ended_at === undefined && fs.readFileSync(process.env.ZMX_LIST_FILE, "utf8").includes(`name=${c.name}`),
+    "R14b: the target coordinator stays live");
+}
+
+// ---------------------------------------------------------------- S1-S4: `a stop` ends the seat the guarded way and holds the coordinator down
+const holdFile = () => process.env.AGENTS_COORDINATOR_HOLD;
+const useHold = () => { process.env.AGENTS_COORDINATOR_HOLD = path.join(cur.root, "coordinator.held"); };
+const heldSends = () => readLog(process.env.ZMX_SEND_LOG + ".held").length;
+fixture("s1");
+useHold();
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cliJson(["stop", c.sid], { env: { ZMX_SEND_ENDS: "1", AGENTS_RESTART_FLUSH_TIMEOUT_MS: "300" } });
+  check(r.status === 0 && r.data && r.data.stopped === true && r.data.held === true && r.data.session_id === c.sid && r.data.task_dir === cur.tasks[1] && Boolean(r.data.since),
+    `S1: a stop of the live coordinator exits 0 and reports stopped and held (${r.status}: ${r.out.slice(0, 160)} ${r.err.trim().slice(0, 120)})`);
+  const sent = readLog(process.env.ZMX_SEND_LOG);
+  check(sent.length === 4 && sent[0].includes("hand-off") && sent[2] === "/exit" && heldSends() === 4,
+    `S1: the flush and /exit went out with the hold already in place (${JSON.stringify(sent.map((s) => s.slice(0, 12)))}, held at ${heldSends()} sends)`);
+  check(fs.existsSync(holdFile()) && readReg(c.dir).ended_at !== undefined && zmxRunArgvs().length === 0,
+    "S1: the hold file stands, the old seat is ended and nothing was started");
+  const again = cliJson(["stop", c.sid]);
+  check(again.status === 0 && again.data.stopped === false && again.data.held === true && sendArgvs().length === 4,
+    `S1: a repeat only holds again — exit 0, nothing more sent (${again.status}: ${again.err.trim().slice(0, 120)})`);
+  const text = cli(["stop", c.sid]);
+  check(text.status === 0 && text.out.trim() === `already ended: coordinator ${c.id8} on 001-one; held until a start --coordinator`, `S1: the plain output is one line (${text.out.trim()})`);
+}
+fixture("s2");
+useHold();
+{
+  const c = plant("coordinator", { ended: true });
+  const r = cliJson(["stop", c.id8]);
+  check(r.status === 0 && r.data.stopped === false && fs.existsSync(holdFile()) && sendArgvs().length === 0 && killArgvs().length === 0,
+    `S2: an already-ended coordinator only gets the hold (${r.status}: ${r.err.trim().slice(0, 120)})`);
+}
+for (const [label, plantOpts, pane, code] of [
+  ["a mid-turn seat", { transcript: plantTranscript(RUNNING_ROWS) }, PANE_VT(VT_SUGGEST_LINE), "turn_running"],
+  ["an open prompt", { transcript: plantTranscript(IDLE_ROWS) }, PROMPT_VT, "prompt_pending"],
+]) {
+  fixture("s3");
+  useHold();
+  const c = plant("coordinator", plantOpts);
+  setPane(pane);
+  const r = cli(["stop", c.sid, "--json"]);
+  check(r.status === 2 && errCode(r) === code && !fs.existsSync(holdFile()) && sendArgvs().length === 0 && readReg(c.dir).ended_at === undefined,
+    `S3: ${label} refuses with ${code}, sets no hold and sends nothing (${r.status}: ${r.err.trim().slice(0, 100)})`);
+}
+fixture("s4");
+useHold();
+{
+  const courier = plant("courier", { transcript: plantTranscript(IDLE_ROWS) });
+  const r = cli(["stop", courier.sid, "--json"]);
+  check(r.status === 2 && errCode(r) === "not_coordinator" && !fs.existsSync(holdFile()), `S4: a non-coordinator refuses and sets no hold (${r.status}: ${r.err.trim().slice(0, 100)})`);
+  const none = cli(["stop", "--json"]);
+  check(none.status === 2 && none.err.includes("a stop needs a task or a session"), "S4: a stop without a target refuses");
+}
+
+// ---------------------------------------------------------------- S5: the start verbs lift the hold, resume does not
+fixture("s5");
+useHold();
+{
+  const ended = plant("coordinator", { ended: true, transcript: plantTranscript(IDLE_ROWS) });
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  cliJson(["resume", ended.sid]);
+  check(fs.existsSync(holdFile()), "S5: a resume of a coordinator leaves the hold standing");
+}
+fixture("s5a");
+useHold();
+{
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cliJson(["start", cur.tasks[2], "--coordinator", "--here", "--no-attach"]);
+  check(r.status === 0 && !fs.existsSync(holdFile()), `S5: a start --coordinator lifts the hold (${r.status}: ${r.err.trim().slice(0, 120)})`);
+}
+fixture("s5b");
+useHold();
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cliJson(["restart", c.sid], { env: { ZMX_SEND_ENDS: "1", AGENTS_RESTART_FLUSH_TIMEOUT_MS: "300" } });
+  check(r.status === 0 && !fs.existsSync(holdFile()), `S5: a restart lifts the hold (${r.status}: ${r.err.trim().slice(0, 120)})`);
+}
+
+// ---------------------------------------------------------------- S6: a refused restart or start keeps the hold standing
+fixture("s6a");
+useHold();
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  setPane(PANE_VT(VT_TYPED_LINE));
+  const r = cliJson(["restart", c.sid]);
+  check(r.status === 2 && fs.existsSync(holdFile()) && sendArgvs().length === 0,
+    `S6: a restart refused by an unsent draft leaves the hold standing (${r.status}: ${r.err.trim().slice(0, 100)})`);
+}
+fixture("s6b");
+useHold();
+{
+  plant("courier", { transcript: plantTranscript(IDLE_ROWS) });
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  const r = cli(["start", cur.tasks[2], "--coordinator", "--no-attach", "--json"]);
+  check(r.status === 2 && errCode(r) === "checkout_busy" && fs.existsSync(holdFile()),
+    `S6: a start --coordinator refused by a busy checkout leaves the hold standing (${r.status}: ${r.err.trim().slice(0, 100)})`);
+}
+
+fixture("s6c");
+useHold();
+{
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  const r = cli(["start", cur.tasks[2], "--coordinator", "--no-attach", "--json"], { env: { STUB_ZMX_RUN_EXIT: "1" } });
+  check(r.status !== 0 && fs.existsSync(holdFile()),
+    `S6: a start --coordinator whose launch fails leaves the hold standing (${r.status}: ${r.err.trim().slice(0, 100)})`);
+}
+fixture("s6d");
+useHold();
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  fs.writeFileSync(holdFile(), "2026-12-10T10:00:00.000Z\n\n");
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cliJson(["restart", c.sid], { env: { ZMX_SEND_ENDS: "1", AGENTS_RESTART_FLUSH_TIMEOUT_MS: "300", STUB_ZMX_RUN_EXIT: "1" } });
+  check(r.status !== 0 && fs.existsSync(holdFile()),
+    `S6: a restart whose resume launch fails leaves the hold standing (${r.status}: ${r.err.trim().slice(0, 100)})`);
+}
+
+// ---------------------------------------------------------------- S7: a stop whose end fails keeps the hold and says so
+fixture("s7");
+useHold();
+{
+  const c = plant("coordinator", { transcript: plantTranscript(IDLE_ROWS) });
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const env = { AGENTS_RESTART_EXIT_TIMEOUT_MS: "300", AGENTS_RESTART_FLUSH_TIMEOUT_MS: "300", AGENTS_RESTART_KILL_GRACE_MS: "300", STUB_ZMX_KILL_EXIT: "1" };
+  const r = cli(["stop", c.sid, "--json"], { env });
+  const e = errJson(r);
+  check(r.status === 2 && e && e.error === "kill_failed" && e.held === true && e.message.startsWith("held; the end failed: ") && e.message.endsWith("; run a stop again") && fs.existsSync(holdFile()),
+    `S7: a failed end keeps the hold and the JSON says held, the end failed, run a stop again (${r.status}: ${r.out.trim().slice(0, 200)})`);
+  const text = cli(["stop", c.sid], { env });
+  check(text.status === 2 && text.err.includes("held; the end failed: ") && text.err.trim().endsWith("; run a stop again"),
+    `S7: the plain output says the same (${text.err.trim().slice(0, 200)})`);
 }
 
 // ---------------------------------------------------------------- R15: the human output

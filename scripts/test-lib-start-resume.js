@@ -774,6 +774,64 @@ function dispatchEntry(terminal, fields = {}) {
     `ST-coordinator-resume: the resumed seat ran under its own name (${zmxCalls().pop()})`);
 }
 
+// ST-coordinator-one: the roster runs one coordinator — start, resume and restart refuse a second live one.
+{
+  fixture("st-coord-one");
+  const zmxLines = [];
+  const plantCoordinator = (task, { ended = false, agent = "coordinator", pid = null } = {}) => {
+    const sid = session.mintId(), terminalId = session.mintId(), id8 = sid.slice(0, 8);
+    const name = `${agent[0].toUpperCase()}${agent.slice(1)}-${id8}`;
+    const dir = path.join(cur.sessions, terminalId);
+    register({ session_id: sid, terminal_id: terminalId, session_dir: dir, agent, task_dir: task, ...(pid ? { pid, pid_at: nowIso() } : {}),
+      ...(ended || pid ? {} : { mux: { kind: "zmx", name } }) });
+    if (ended) session.markEnded(dir);
+    else if (!pid) zmxLines.push(zl(name));
+    setZmx(zmxLines);
+    return { sid, id8, name, dir };
+  };
+  const sessionDirs = () => fs.readdirSync(cur.sessions).length;
+  const live = plantCoordinator(cur.tasks[1]);
+
+  const tasksBefore = taskCount(), dirsBefore = sessionDirs(), runsBefore = zmxRuns().length;
+  const second = cli(["start", "--title", "Third", "--coordinator", "--here", "--no-attach", "--json"]);
+  const refusal = JSON.parse(second.out);
+  check(second.status === 2 && refusal.error === "coordinator_live" && refusal.message.includes(live.id8) && refusal.message.includes(live.name)
+    && refusal.remedy.includes(`a restart ${live.id8}`),
+    `ST-coordinator-one: a second start --coordinator is refused with coordinator_live naming the live one and the restart remedy (${second.status}: ${second.out.slice(0, 200)})`);
+  check(taskCount() === tasksBefore && sessionDirs() === dirsBefore && zmxRuns().length === runsBefore,
+    "ST-coordinator-one: the refusal created no task, no session dir and ran nothing");
+
+  const sameHome = cli(["start", "001", "--coordinator", "--here", "--no-attach"]);
+  check(sameHome.status === 2 && sameHome.err.includes("already has a live Coordinator session") && sameHome.err.includes("resume it with") && !sameHome.err.includes("the roster runs one coordinator"),
+    `ST-coordinator-one: a start on the live coordinator's own task keeps the resume-it answer (${sameHome.status}: ${sameHome.err.trim().slice(0, 160)})`);
+
+  const endedCoord = plantCoordinator(cur.tasks[2], { ended: true });
+  const resumeRefused = cli(["resume", endedCoord.id8, "--json"]);
+  check(resumeRefused.status === 2 && JSON.parse(resumeRefused.out).error === "coordinator_live" && zmxRuns().length === runsBefore,
+    `ST-coordinator-one: resuming an ended coordinator beside a live one is refused and launches nothing (${resumeRefused.status}: ${resumeRefused.out.slice(0, 120)})`);
+}
+{
+  fixture("st-coord-one-free");
+  const zmxLines = [];
+  const plant = (agent, task, { ended = false, pid = null } = {}) => {
+    const sid = session.mintId(), terminalId = session.mintId();
+    const name = `${agent[0].toUpperCase()}${agent.slice(1)}-${sid.slice(0, 8)}`;
+    const dir = path.join(cur.sessions, terminalId);
+    register({ session_id: sid, terminal_id: terminalId, session_dir: dir, agent, task_dir: task, ...(pid ? { pid, pid_at: nowIso() } : (ended ? {} : { mux: { kind: "zmx", name } })) });
+    if (ended) session.markEnded(dir);
+    else if (!pid) zmxLines.push(zl(name));
+    setZmx(zmxLines);
+  };
+  plant("coordinator", cur.tasks[1], { ended: true });
+  plant("coordinator", cur.tasks[1], { pid: 99999 });
+  plant("conductor", cur.tasks[2]);
+  plant("courier", cur.tasks[2]);
+  setPane(PANE_VT(VT_SUGGEST_LINE));
+  const r = cliJson(["start", "--title", "Third", "--coordinator", "--here", "--no-attach"]);
+  check(r.status === 0 && r.data && readReg(r.data.session_dir).agent === "coordinator",
+    `ST-coordinator-one: an ended coordinator, a crashed one with no pane, a live Conductor and a live Courier do not block a coordinator start (${r.status}: ${r.err.trim().slice(0, 160)})`);
+}
+
 // ST-coordinator-shim: the a-coordinator wrapper.
 {
   fixture("st-coord-shim");

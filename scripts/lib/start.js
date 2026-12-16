@@ -185,6 +185,7 @@ const FLAG_SPECS = {
   },
   resume: { bool: { "--no-attach": "noAttach", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-j": "--json" } },
   restart: { bool: { "--no-attach": "noAttach", "--no-setup": "noSetup", "--json": "json" }, value: {}, short: { "-n": "--no-attach", "-s": "--no-setup", "-j": "--json" } },
+  stop: { bool: { "--json": "json" }, value: {}, short: { "-j": "--json" } },
 };
 
 /**
@@ -774,6 +775,25 @@ function checkRunning(existing, descs, io) {
   throw outsideZmx({ reg: running.reg }, id8);
 }
 
+const isLiveCoordinator = (d) => d.live && String(d.reg.agent || "").toLowerCase() === "coordinator";
+
+/** The live coordinator sessions, newest first; the roster holds one. */
+function liveCoordinators(zmx = zmxSessions()) {
+  return describeEntries(zmx).filter(isLiveCoordinator);
+}
+
+/** Refuse while another coordinator is live: the roster runs one. `exceptSid` names the seat a restart or a resume is about to replace or reopen. */
+function refuseSecondCoordinator(descs, exceptSid) {
+  const other = descs.find((d) => isLiveCoordinator(d) && d.reg.session_id !== exceptSid);
+  if (!other) return;
+  const id8 = String(other.reg.session_id || "").slice(0, 8);
+  const where = other.zmxName ? `pane ${other.zmxName}` : `pid ${other.reg.pid}`;
+  const onTask = other.reg.task_dir ? path.basename(other.reg.task_dir) : "no task";
+  const inPane = other.zmxName ? ` (zmx attach ${other.zmxName})` : "";
+  throw fail(2, `Coordinator session ${id8} (${where}) on ${onTask} is already live; the roster runs one coordinator`,
+    "coordinator_live", { remedy: `end it first: a restart ${id8} replaces it in place, or /exit in its pane${inPane}; then start again` });
+}
+
 /** Does this task run in a worktree? An existing task whose branch is checked out goes there; otherwise the flags, then the occupancy question. */
 function chooseWorktree(parsed, key, existing, descs, io) {
   if (existing) {
@@ -876,6 +896,9 @@ function start(parsed, deps = {}) {
   if (existing) {
     const attached = checkRunning(existing, descs, io);
     if (attached) return attached;
+  }
+  if (parsed.coordinator) {
+    refuseSecondCoordinator(descs, null);
   }
   const useWorktree = chooseWorktree(parsed, key, existing, descs, io);
   // A worktree start cuts its branch from origin/<base>, so a fetch that ran
@@ -1031,12 +1054,14 @@ function start(parsed, deps = {}) {
     };
     const setupBit = setupMux ? `; setup in ${setupMux.name}` : "";
     if (!name) {
+      if (parsed.coordinator) require("./hold").lift();
       const status = runForeground(line, runCwd);
       rollbackNeeded = false;
       return { exitCode: status, json: parsed.json ? json : null, text: parsed.json ? null : `Session ${sessionId.slice(0, 8)} (${agent}) on ${path.basename(taskDir)} in ${runCwd}${setupBit}` };
     }
     runZmx(name, scriptPath, runCwd);
     rollbackNeeded = false;
+    if (parsed.coordinator) require("./hold").lift();
     if (agent === "Coordinator") kickFreshPane(name); // the seat's first move, submitted by the launcher itself
     return finish(parsed, `Session ${name} (${agent}) on ${path.basename(taskDir)} in ${runCwd}${setupBit}`, name, json);
   } catch (err) {
@@ -1088,6 +1113,7 @@ function resume(parsed, deps = {}) {
       : `Session ${id8} is already live in ${twin.dir} (pid ${twin.reg.pid}, outside zmx); a resume ${id8} cannot reach it, switch to its terminal`);
   }
 
+  if (String(entry.reg.agent || "").toLowerCase() === "coordinator") refuseSecondCoordinator(descs, sid);
   return resumeLaunch(entry, { parsed, cwd, envFile: launchConfig().envFile, zmx });
 }
 
@@ -1103,7 +1129,8 @@ function resume(parsed, deps = {}) {
  * rollback. A Coordinator entry kicks the seat's first move on the way out —
  * never fatal to the launch it follows.
  */
-function resumeLaunch(entry, { parsed, cwd, envFile, zmx }) {
+function resumeLaunch(entry, { parsed, cwd, envFile, zmx, liftHold = false }) {
+  const liftOnLaunch = () => { if (liftHold) require("./hold").lift(); };
   const session = require("./session");
   const sid = entry.reg.session_id;
   const id8 = String(sid).slice(0, 8);
@@ -1156,6 +1183,7 @@ function resumeLaunch(entry, { parsed, cwd, envFile, zmx }) {
     const knownPath = path.join(entry.dir, "launch.sh");
     try {
       const { scriptPath, line } = coe.writeLaunchScript(entry.dir, E1, argv);
+      liftOnLaunch();
       const status = runForeground(line, runCwd);
       appendSessionEvent("resume", { taskDir: entry.reg.task_dir || null, sessionId: sid, repoKey: entry.reg.repo_key });
       return { exitCode: status, json: null, text: summary(id8) };
@@ -1179,6 +1207,7 @@ function resumeLaunch(entry, { parsed, cwd, envFile, zmx }) {
     require("./db").upsertSession(path.basename(entry.dir), previous);
     throw err;
   }
+  liftOnLaunch();
   appendSessionEvent("resume", { taskDir: entry.reg.task_dir || null, sessionId: sid, repoKey: entry.reg.repo_key });
   if (agent === "Coordinator") kickFreshPane(name);
   const json = {
@@ -1262,6 +1291,156 @@ function kickFreshPane(name) {
  * fresh seat is kicked into its first move — the launcher's own duty, never
  * fatal to the launch it follows.
  */
+/**
+ * End a coordinator seat the guarded way: the turn, prompt, helper-view and draft guards run first, the old
+ * seat is asked to flush its working context (a bounded wait), then ended cleanly (/exit, a zmx kill, forced
+ * after the plain one is ignored), and the engine records the end. `verb` names the caller in messages and
+ * remedies. `beforeEnd` runs once the guards have passed, before the flush. A seat that had already ended only warns.
+ */
+function endSeat(entry, { verb, target, cwd, beforeEnd = null }) {
+  const reg = entry.reg;
+  const sid = String(reg.session_id || "");
+  const id8 = sid.slice(0, 8);
+  const session = require("./session");
+  if (!entry.live) {
+    warn(`${verb}: Coordinator session ${id8} had already ended`);
+    return;
+  }
+  if (!entry.zmxName) throw outsideZmx(entry, target);
+
+  // The turn guard reads the transcript before the pane: evidence newer
+  // than the newest turn-end marker proves a turn in flight, which a clean
+  // /exit cannot interrupt. No facts at all proves nothing — a hooks-off
+  // seat is not blocked forever.
+  const transcriptPath = reg.transcript_path || adapter.transcript({ sessionId: sid, cwd: reg.cwd || cwd });
+  const facts = transcriptPath ? require("./derive").transcriptTailFacts(transcriptPath) : null;
+  if (facts && facts.newestEvidenceMs !== null &&
+      (facts.newestMarkerMs === null || facts.newestEvidenceMs > facts.newestMarkerMs)) {
+    throw fail(2, `Session ${id8} is mid-turn (the newest turn evidence is newer than the last turn end in its transcript)`,
+      "turn_running", { remedy: `wait for the turn to end, then a ${verb} again; a long turn can block the ${verb} for as long as it runs` });
+  }
+
+  let vt;
+  try { vt = pane.paneVtLines(entry.zmxName); }
+  catch (err) { throw fail(2, err.message, "zmx_history_failed", { remedy: `check the pane (zmx attach ${entry.zmxName}), then a ${verb} again` }); }
+  const plain = vt.map(pane.stripEscapes);
+  if (pane.promptPresent(plain)) {
+    throw fail(2, `Session ${id8}'s pane ${entry.zmxName} holds an open permission prompt`,
+      "prompt_pending", { remedy: `answer the prompt in its pane (zmx attach ${entry.zmxName}), then a ${verb} again` });
+  }
+  const helper = pane.helperViewOf(vt);
+  if (helper !== null) {
+    throw fail(2, `Session ${id8}'s pane ${entry.zmxName} shows helper ${helper.name}'s view, not the main conversation; /exit would go to the helper`,
+      "helper_view", { remedy: `return the pane to main (zmx attach ${entry.zmxName}; ↓ to the agent list, select main, Enter — Esc stops a running helper), then a ${verb} again` });
+  }
+  const input = pane.inputLineOf(vt);
+  if (input === null) {
+    throw fail(2, `Session ${id8}'s pane ${entry.zmxName} shows no input box line; a ${verb} cannot prove the input is empty`,
+      "no_input_box", { remedy: `check the pane (zmx attach ${entry.zmxName}); once it shows the input box, a ${verb} again` });
+  }
+  if (!input.empty) {
+    throw fail(2, `Session ${id8}'s pane ${entry.zmxName} holds an unsent draft (last input line: ${JSON.stringify(input.line)})`,
+      "draft_pending", { remedy: `answer or clear the draft in the pane (zmx attach ${entry.zmxName}), then a ${verb} again` });
+  }
+  if (beforeEnd) beforeEnd();
+
+  // The flush, before anything is ended: the seat is provably responsive
+  // here (the guards just passed) — a pane that would ignore /exit would
+  // ignore a flush sent after it just as deafly, so one flush before
+  // everything makes every later kill preceded by it by construction. It
+  // rides pane-send, the one shared send path. A refused flush (the gate,
+  // a precondition) proceeds without it — the pending ask is itself a
+  // durable record — and a deaf seat never blocks: the turn-end wait is
+  // bounded by the flush budget, and the renewal proceeds on expiry.
+  const flushMs = parseInt(process.env.AGENTS_RESTART_FLUSH_TIMEOUT_MS, 10) || 120000;
+  const flushStartMs = Date.now();
+  const flushRun = spawnSync(process.execPath, [
+    path.resolve(__dirname, "..", "bin", "pane-send"), "send", entry.zmxName, FLUSH_TEXT,
+    "--verify-secs", String(Math.min(2, flushMs / 1000)),
+  ], { encoding: "utf8", timeout: 60000, stdio: ["pipe", "pipe", "pipe"] }); // belt: pane-send's own waits are all knobbed under this
+  if (flushRun.status === 2) {
+    const why = String(flushRun.stderr || "").split("\n").find((l) => l.trim());
+    warn(`${verb}: the flush to ${entry.zmxName} was refused (${why ? why.trim() : "no reason given"}); proceeding without the hand-off`);
+  } else if (transcriptPath && fs.existsSync(transcriptPath)) {
+    // Exit 0: the submit verified in the transcript. Exit 1 (or a crash):
+    // sent but unverified — the transcript write lags the Enter, and this
+    // bounded wait is what decides. The evidence that counts as flushed is
+    // the hand-off turn having ENDED: a turn-end marker at/after the
+    // flush's submit, the same primitive the turn guard trusts.
+    const flushDeadline = flushStartMs + flushMs;
+    let flushed = false;
+    while (Date.now() < flushDeadline) {
+      const facts = require("./derive").transcriptTailFacts(transcriptPath);
+      if (facts && facts.newestMarkerMs !== null && facts.newestMarkerMs >= flushStartMs) { flushed = true; break; }
+      execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
+    }
+    warn(flushed
+      ? `${verb}: the old seat flushed its hand-off to the records`
+      : `${verb}: the flush to ${entry.zmxName} did not land within ${Math.round(flushMs / 1000)}s; proceeding without the hand-off`);
+  }
+
+  const sendInput = (text) => {
+    try {
+      execFileSync("zmx", ["send", entry.zmxName], { input: text, encoding: "utf8", timeout: pane.ZMX_TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"] });
+    } catch (err) {
+      const why = err.stderr ? String(err.stderr).trim() : err.message;
+      throw fail(1, `zmx send failed for ${entry.zmxName}: ${why}`, "spawn_failed",
+        { remedy: `check the pane (zmx attach ${entry.zmxName}), then a ${verb} again` });
+    }
+  };
+  sendInput("/exit");
+  execFileSync("/bin/sleep", ["0.5"], { stdio: ["ignore", "ignore", "ignore"] }); // the pre-Enter pause pane-send keeps
+  sendInput("\r");
+
+  const endedNow = () => {
+    const reg2 = session.readRegistration(entry.dir);
+    if (reg2 && reg2.ended_at) return true; // the hook recorded it
+    let listed;
+    try { listed = zmxSessions(); } catch { return Boolean(reg2 && reg2.pid && !session.isLive(reg2)); } // a zmx timeout: the pid signal only, this round
+    if (listed !== null && !listed.some((z) => z.name === entry.zmxName && !z.ended)) return true; // pane gone or ended
+    return Boolean(reg2 && reg2.pid && !session.isLive(reg2)); // the recorded pid is dead
+  };
+  const budgetMs = parseInt(process.env.AGENTS_RESTART_EXIT_TIMEOUT_MS, 10) || 10000;
+  const deadline = Date.now() + budgetMs;
+  while (!endedNow() && Date.now() < deadline) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
+  let killed = false;
+  let forced = false;
+  if (!endedNow()) {
+    const graceMs = parseInt(process.env.AGENTS_RESTART_KILL_GRACE_MS, 10) || 5000;
+    let killErr = null;
+    try { require("./setup").stopPane({ pane: entry.zmxName }); }
+    catch (err) { killErr = err; }
+    let grace = Date.now() + graceMs; // the kill's own budget
+    while (!endedNow() && Date.now() < grace) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
+    if (!endedNow()) {
+      // The escalation: a pane that ignored /exit and survived a plain
+      // kill (the wedged shape) is force-killed here, before the by-hand
+      // refusal — so the unattended renewer can recover past it.
+      try { require("./setup").stopPane({ pane: entry.zmxName, force: true }); killErr = null; }
+      catch (err) { killErr = err; }
+      grace = Date.now() + graceMs;
+      while (!endedNow() && Date.now() < grace) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
+      if (!endedNow()) {
+        // The end stays unrecorded: the pane may still run, and a stamped
+        // ended_at would read a live pane as exited and let a retry skip the
+        // end flow and double-seat the task.
+        throw fail(2, killErr
+          ? `Session ${id8} did not end within ${Math.round(budgetMs / 1000)}s and its pane ${entry.zmxName} ignored /exit, a zmx kill and a forced kill (zmx kill ${entry.zmxName} --force failed: ${killErr.message})`
+          : `Session ${id8} did not end within ${Math.round(budgetMs / 1000)}s and its pane ${entry.zmxName} still shows live after /exit, a zmx kill and a forced kill`,
+          "kill_failed",
+          { remedy: `end it by hand — zmx kill ${entry.zmxName} --force, or /exit inside its pane (zmx attach ${entry.zmxName}) — then a ${verb} again` });
+      }
+      forced = true;
+    }
+    killed = true;
+  }
+  const regEnd = session.readRegistration(entry.dir);
+  if (regEnd && !regEnd.ended_at) session.markEnded(entry.dir); // the engine records the end; the hook may already have
+  warn(killed
+    ? `${verb}: Coordinator session ${id8} did not exit within ${Math.round(budgetMs / 1000)}s; ${forced ? "force-killed" : "killed"} its zmx session ${entry.zmxName}`
+    : `${verb}: Coordinator session ${id8} exited cleanly`);
+}
+
 function restart(parsed, deps = {}) {
   delete process.env.AGENTS_SESSION_DIR;
   delete process.env.AGENTS_SESSION_ID;
@@ -1291,6 +1470,7 @@ function restart(parsed, deps = {}) {
     throw fail(2, `Task ${path.basename(reg.task_dir)} already has a live ${who}; a restart replaces a coordinator seat without taking the task from another session`,
       "task_occupied", { remedy: `resume or end it first: a resume ${occId8}, or /exit in its pane — then a restart again` });
   }
+  refuseSecondCoordinator(descs, sid);
 
   // The fresh start's derivation, hoisted above the end flow: the prechecks
   // below read exactly what the re-entry start() will read — the repo row,
@@ -1348,142 +1528,7 @@ function restart(parsed, deps = {}) {
     }
   }
 
-  if (entry.live) {
-    if (!entry.zmxName) throw outsideZmx(entry, parsed.target);
-
-    // The turn guard reads the transcript before the pane: evidence newer
-    // than the newest turn-end marker proves a turn in flight, which a clean
-    // /exit cannot interrupt. No facts at all proves nothing — a hooks-off
-    // seat is not blocked forever.
-    const transcriptPath = reg.transcript_path || adapter.transcript({ sessionId: sid, cwd: reg.cwd || cwd });
-    const facts = transcriptPath ? require("./derive").transcriptTailFacts(transcriptPath) : null;
-    if (facts && facts.newestEvidenceMs !== null &&
-        (facts.newestMarkerMs === null || facts.newestEvidenceMs > facts.newestMarkerMs)) {
-      throw fail(2, `Session ${id8} is mid-turn (the newest turn evidence is newer than the last turn end in its transcript)`,
-        "turn_running", { remedy: "wait for the turn to end, then a restart again; a long turn can block the restart for as long as it runs" });
-    }
-
-    let vt;
-    try { vt = pane.paneVtLines(entry.zmxName); }
-    catch (err) { throw fail(2, err.message, "zmx_history_failed", { remedy: `check the pane (zmx attach ${entry.zmxName}), then a restart again` }); }
-    const plain = vt.map(pane.stripEscapes);
-    if (pane.promptPresent(plain)) {
-      throw fail(2, `Session ${id8}'s pane ${entry.zmxName} holds an open permission prompt`,
-        "prompt_pending", { remedy: `answer the prompt in its pane (zmx attach ${entry.zmxName}), then a restart again` });
-    }
-    const helper = pane.helperViewOf(vt);
-    if (helper !== null) {
-      throw fail(2, `Session ${id8}'s pane ${entry.zmxName} shows helper ${helper.name}'s view, not the main conversation; /exit would go to the helper`,
-        "helper_view", { remedy: `return the pane to main (zmx attach ${entry.zmxName}; ↓ to the agent list, select main, Enter — Esc stops a running helper), then a restart again` });
-    }
-    const input = pane.inputLineOf(vt);
-    if (input === null) {
-      throw fail(2, `Session ${id8}'s pane ${entry.zmxName} shows no input box line; a restart cannot prove the input is empty`,
-        "no_input_box", { remedy: `check the pane (zmx attach ${entry.zmxName}); once it shows the input box, a restart again` });
-    }
-    if (!input.empty) {
-      throw fail(2, `Session ${id8}'s pane ${entry.zmxName} holds an unsent draft (last input line: ${JSON.stringify(input.line)})`,
-        "draft_pending", { remedy: `answer or clear the draft in the pane (zmx attach ${entry.zmxName}), then a restart again` });
-    }
-
-    // The flush, before anything is ended: the seat is provably responsive
-    // here (the guards just passed) — a pane that would ignore /exit would
-    // ignore a flush sent after it just as deafly, so one flush before
-    // everything makes every later kill preceded by it by construction. It
-    // rides pane-send, the one shared send path. A refused flush (the gate,
-    // a precondition) proceeds without it — the pending ask is itself a
-    // durable record — and a deaf seat never blocks: the turn-end wait is
-    // bounded by the flush budget, and the renewal proceeds on expiry.
-    const flushMs = parseInt(process.env.AGENTS_RESTART_FLUSH_TIMEOUT_MS, 10) || 120000;
-    const flushStartMs = Date.now();
-    const flushRun = spawnSync(process.execPath, [
-      path.resolve(__dirname, "..", "bin", "pane-send"), "send", entry.zmxName, FLUSH_TEXT,
-      "--verify-secs", String(Math.min(2, flushMs / 1000)),
-    ], { encoding: "utf8", timeout: 60000, stdio: ["pipe", "pipe", "pipe"] }); // belt: pane-send's own waits are all knobbed under this
-    if (flushRun.status === 2) {
-      const why = String(flushRun.stderr || "").split("\n").find((l) => l.trim());
-      warn(`restart: the flush to ${entry.zmxName} was refused (${why ? why.trim() : "no reason given"}); proceeding without the hand-off`);
-    } else if (transcriptPath && fs.existsSync(transcriptPath)) {
-      // Exit 0: the submit verified in the transcript. Exit 1 (or a crash):
-      // sent but unverified — the transcript write lags the Enter, and this
-      // bounded wait is what decides. The evidence that counts as flushed is
-      // the hand-off turn having ENDED: a turn-end marker at/after the
-      // flush's submit, the same primitive the turn guard trusts.
-      const flushDeadline = flushStartMs + flushMs;
-      let flushed = false;
-      while (Date.now() < flushDeadline) {
-        const facts = require("./derive").transcriptTailFacts(transcriptPath);
-        if (facts && facts.newestMarkerMs !== null && facts.newestMarkerMs >= flushStartMs) { flushed = true; break; }
-        execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
-      }
-      warn(flushed
-        ? "restart: the old seat flushed its hand-off to the records"
-        : `restart: the flush to ${entry.zmxName} did not land within ${Math.round(flushMs / 1000)}s; proceeding without the hand-off`);
-    }
-
-    const sendInput = (text) => {
-      try {
-        execFileSync("zmx", ["send", entry.zmxName], { input: text, encoding: "utf8", timeout: pane.ZMX_TIMEOUT_MS, stdio: ["pipe", "pipe", "pipe"] });
-      } catch (err) {
-        const why = err.stderr ? String(err.stderr).trim() : err.message;
-        throw fail(1, `zmx send failed for ${entry.zmxName}: ${why}`, "spawn_failed",
-          { remedy: `check the pane (zmx attach ${entry.zmxName}), then a restart again` });
-      }
-    };
-    sendInput("/exit");
-    execFileSync("/bin/sleep", ["0.5"], { stdio: ["ignore", "ignore", "ignore"] }); // the pre-Enter pause pane-send keeps
-    sendInput("\r");
-
-    const endedNow = () => {
-      const reg2 = session.readRegistration(entry.dir);
-      if (reg2 && reg2.ended_at) return true; // the hook recorded it
-      let listed;
-      try { listed = zmxSessions(); } catch { return Boolean(reg2 && reg2.pid && !session.isLive(reg2)); } // a zmx timeout: the pid signal only, this round
-      if (listed !== null && !listed.some((z) => z.name === entry.zmxName && !z.ended)) return true; // pane gone or ended
-      return Boolean(reg2 && reg2.pid && !session.isLive(reg2)); // the recorded pid is dead
-    };
-    const budgetMs = parseInt(process.env.AGENTS_RESTART_EXIT_TIMEOUT_MS, 10) || 10000;
-    const deadline = Date.now() + budgetMs;
-    while (!endedNow() && Date.now() < deadline) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
-    let killed = false;
-    let forced = false;
-    if (!endedNow()) {
-      const graceMs = parseInt(process.env.AGENTS_RESTART_KILL_GRACE_MS, 10) || 5000;
-      let killErr = null;
-      try { require("./setup").stopPane({ pane: entry.zmxName }); }
-      catch (err) { killErr = err; }
-      let grace = Date.now() + graceMs; // the kill's own budget
-      while (!endedNow() && Date.now() < grace) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
-      if (!endedNow()) {
-        // The escalation: a pane that ignored /exit and survived a plain
-        // kill (the wedged shape) is force-killed here, before the by-hand
-        // refusal — so the unattended renewer can recover past it.
-        try { require("./setup").stopPane({ pane: entry.zmxName, force: true }); killErr = null; }
-        catch (err) { killErr = err; }
-        grace = Date.now() + graceMs;
-        while (!endedNow() && Date.now() < grace) execFileSync("/bin/sleep", [RESTART_POLL_STEP_SECS]);
-        if (!endedNow()) {
-          // The end stays unrecorded: the pane may still run, and a stamped
-          // ended_at would read a live pane as exited and let a retry skip the
-          // end flow and double-seat the task.
-          throw fail(2, killErr
-            ? `Session ${id8} did not end within ${Math.round(budgetMs / 1000)}s and its pane ${entry.zmxName} ignored /exit, a zmx kill and a forced kill (zmx kill ${entry.zmxName} --force failed: ${killErr.message})`
-            : `Session ${id8} did not end within ${Math.round(budgetMs / 1000)}s and its pane ${entry.zmxName} still shows live after /exit, a zmx kill and a forced kill`,
-            "kill_failed",
-            { remedy: `end it by hand — zmx kill ${entry.zmxName} --force, or /exit inside its pane (zmx attach ${entry.zmxName}) — then a restart again` });
-        }
-        forced = true;
-      }
-      killed = true;
-    }
-    const regEnd = session.readRegistration(entry.dir);
-    if (regEnd && !regEnd.ended_at) session.markEnded(entry.dir); // the engine records the end; the hook may already have
-    warn(killed
-      ? `restart: Coordinator session ${id8} did not exit within ${Math.round(budgetMs / 1000)}s; ${forced ? "force-killed" : "killed"} its zmx session ${entry.zmxName}`
-      : `restart: Coordinator session ${id8} exited cleanly`);
-  } else {
-    warn(`restart: Coordinator session ${id8} had already ended`);
-  }
+  endSeat(entry, { verb: "restart", target: parsed.target, cwd });
 
   // The resume preference: the old conversation continues when its transcript
   // ended clean — a turn-end marker at/after the newest evidence, the same
@@ -1500,7 +1545,7 @@ function restart(parsed, deps = {}) {
       && (tailFacts.newestEvidenceMs === null || tailFacts.newestEvidenceMs <= tailFacts.newestMarkerMs));
   }
   if (tailClean) {
-    const resumed = resumeLaunch(entry, { parsed, cwd, envFile: launchConfig().envFile, zmx: zmxSessions() });
+    const resumed = resumeLaunch(entry, { parsed, cwd, envFile: launchConfig().envFile, zmx: zmxSessions(), liftHold: true });
     return parsed.json
       ? { exitCode: resumed.exitCode, json: { ...resumed.json, resumed: true }, text: null }
       : resumed;
@@ -1523,7 +1568,44 @@ function restart(parsed, deps = {}) {
 }
 
 /**
+ * `a stop`: end a coordinator seat the guarded way and keep the coordinator down. The hold is set once the
+ * guards have passed and before the flush, so the watcher cannot renew the seat while it ends; a refusal
+ * sets nothing. An end that fails after the hold is set keeps it (the watcher must not revive a half-ended
+ * seat) and reports "held; the end failed: <reason>; run a stop again". An already-ended coordinator only gets the hold. `a start --coordinator` lifts it.
+ */
+function stop(parsed, deps = {}) {
+  delete process.env.AGENTS_SESSION_DIR;
+  delete process.env.AGENTS_SESSION_ID;
+  const cwd = deps.cwd || process.cwd();
+  if (!parsed.target) throw fail(2, "a stop needs a task or a session");
+  const { entry } = findEntry(parsed.target, cwd, { resumable: true });
+  const reg = entry.reg;
+  const id8 = String(reg.session_id || "").slice(0, 8);
+  if (String(reg.agent || "") !== "coordinator") {
+    throw fail(2, `Session ${id8} is a ${agentName(reg.agent)} session; a stop ends a coordinator session only`,
+      "not_coordinator", { remedy: "end it from its own pane with /exit" });
+  }
+  const hold = require("./hold");
+  let held = false;
+  const setHold = () => { hold.set(reg.task_dir); held = true; };
+  if (!entry.live) setHold();
+  try {
+    endSeat(entry, { verb: "stop", target: parsed.target, cwd, beforeEnd: setHold });
+  } catch (err) {
+    if (!held) throw err;
+    throw fail(err.exitCode, `held; the end failed: ${err.message}; run a stop again`, err.code,
+      { ...err.detail, held: true, reason: err.message });
+  }
+  const since = hold.held().since;
+  const onTask = reg.task_dir ? path.basename(reg.task_dir) : "no task";
+  const text = `${entry.live ? "stopped" : "already ended:"} coordinator ${id8} on ${onTask}; held until a start --coordinator`;
+  return parsed.json
+    ? { exitCode: 0, text: null, json: { stopped: Boolean(entry.live), session_id: reg.session_id, task_dir: reg.task_dir || null, held: true, since } }
+    : { exitCode: 0, text };
+}
+
+/**
  * The checkout a headless run on `phase` starts in: the phase's branch worktree when it names a branch other
  * than `base` (refused when that branch has none), else the task's derived worktree when it exists, else the main root.
  */
-module.exports = { zmxSessions, zmxAvailable, zmxVersionOk, liveSession, resolveTask, parseArgs, FLAG_SPECS, start, resume, restart, launchConfig, setupCommand, teardownCommand, fail, realpath };
+module.exports = { zmxSessions, zmxAvailable, zmxVersionOk, liveSession, liveCoordinators, resolveTask, parseArgs, FLAG_SPECS, start, resume, restart, stop, launchConfig, setupCommand, teardownCommand, fail, realpath };

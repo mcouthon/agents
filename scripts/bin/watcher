@@ -12,8 +12,10 @@
 // excludes the home unconditionally), replacing a deaf or ended coordinator
 // through the guarded restart verb, renewing a down home on the very next
 // tick with the owner present or away — while its task stays active (a
-// closed home is silent), a refused launch retrying at most once per the
-// down-retry bound, and the renewed seat's first move verified from its
+// closed home is silent) and no coordinator runs anywhere, in the one home
+// the engine's newest coordinator registration names, a failed launch retrying
+// after doubling waits, one relay line per attempt, nothing at all while the
+// owner's hold (`a stop`) stands, and the renewed seat's first move verified from its
 // transcript — the daily digest of pendings that stayed
 // open, one PAV health fact, the month's spend ledger (a machine-wide file
 // beside the engine's database, kept only while a spend cap is configured)
@@ -75,6 +77,7 @@ const engineWait = () => require("./engine-wait");
 const paneLib = () => require("../lib/pane");
 const deriveLib = () => require("../lib/derive");
 const spendLib = () => require("../lib/spend");
+const holdLib = () => require("../lib/hold");
 
 // ---------------------------------------------------------------------------
 // The away flag and the state file
@@ -99,7 +102,7 @@ function readAwayFlag(homeDir) {
 function defaultState() {
   return {
     heartbeat: null, ticks: 0, pav: "unconfigured", relaid: {},
-    digestAt: null, digestOf: [], capped: false, lastLaunch: null, relayFails: 0, deaf: null,
+    digestAt: null, digestOf: [], capped: false, lastLaunch: null, relayFails: 0, deaf: null, downFails: 0,
   };
 }
 
@@ -278,17 +281,36 @@ function deafSinceMs(homeDir, lastReactMs, pendings, set) {
 // One home's tick
 // ---------------------------------------------------------------------------
 
-/** The down leg's retry bound: a refused launch retries at most once per
- *  AGENT_WATCHER_DOWN_RETRY_MINS. Refusals never count against the spawn cap
- *  — the cap counts registrations the engine itself recorded, and a refused
- *  launch creates none — so this bound is what keeps a refusing shape from
- *  retrying every tick. */
+/** The wait before the down leg's next attempt: AGENT_WATCHER_DOWN_RETRY_MINS, doubled for each
+ *  failed attempt in a row after the first, up to 16 times the base. */
+function downWaitMins(state) {
+  return DOWN_RETRY_MINS * 2 ** Math.min(Math.max((state.downFails || 0) - 1, 0), 4);
+}
+
+/** The down leg's retry bound: a failed launch retries after `downWaitMins`. Refusals never
+ *  count against the spawn cap — the cap counts registrations the engine itself recorded, and a
+ *  refused launch creates none — so this bound is what keeps a refusing shape from retrying
+ *  every tick. */
 function downRetryDue(state) {
   const ll = state.lastLaunch;
   if (!ll || !ll.at) return true;
   const at = Date.parse(ll.at);
   if (!Number.isFinite(at)) return true;
-  return Date.now() - at >= DOWN_RETRY_MINS * 60000;
+  return Date.now() - at >= downWaitMins(state) * 60000;
+}
+
+/** The one home a launch may target: the home of the live coordinator, else of the newest coordinator registration. */
+function launchHomeOf(roster, byHome) {
+  const liveRow = (roster.sessions || []).find((s) => s.agent === "coordinator" && s.task_dir);
+  if (liveRow) return path.resolve(liveRow.task_dir);
+  let newestAt = "";
+  let home = null;
+  for (const [h, rows] of byHome) {
+    for (const r of rows) {
+      if (home === null || String(r.created_at || "") > newestAt) { newestAt = String(r.created_at || ""); home = h; }
+    }
+  }
+  return home;
 }
 
 /**
@@ -334,9 +356,11 @@ function verifyLaunchKick(homeKey, launchStartMs) {
  * target re-read (the newest registration through the restart verb, or the
  * cold start for a swept home the state remembers), the launch itself, the
  * lastLaunch record, and after a clean launch the bounded wait for the
- * renewed seat's first move. Returns true when a launch was attempted.
+ * renewed seat's first move. Returns true when a launch was attempted. The
+ * owner's hold (`a stop`) and any home but the one launch home attempt nothing.
  */
-function tryLaunch(homeKey, home, state, { launch, byHome, nowIso }) {
+function tryLaunch(homeKey, home, state, { launch, byHome, nowIso, launchHome }) {
+  if (holdLib().held() || homeKey !== launchHome) return false;
   // the per-hour spawn cap: registrations the engine itself recorded — a
   // watcher restart cannot forget its way past it
   const hourMs = Date.now() - 3600000;
@@ -363,6 +387,7 @@ function tryLaunch(homeKey, home, state, { launch, byHome, nowIso }) {
   } else {
     return false;
   }
+  state.downFails = state.lastLaunch.code === 0 ? 0 : (state.downFails || 0) + 1;
   // a typed refusal is recorded and surfaced in the digest — never
   // overridden, never retried within the tick
   if (state.lastLaunch.code === 0) {
@@ -376,7 +401,7 @@ function tryLaunch(homeKey, home, state, { launch, byHome, nowIso }) {
   return true;
 }
 
-function tickHome(home, { roster, byHome, relay, launch, nowIso }) {
+function tickHome(home, { roster, byHome, relay, launch, nowIso, launchHome, liveAnywhere }) {
   const homeKey = path.resolve(home);
   const set = engineWait().readWatchSet(home);
   const factsByDir = new Map(
@@ -517,7 +542,7 @@ function tickHome(home, { roster, byHome, relay, launch, nowIso }) {
     if (relayFired && !hearing && why !== "prompt" && factsByDir.has(homeKey)) {
       // the home's task must be active for a renewal — a closed home is
       // silent, its pause the owner's hand
-      launched = tryLaunch(homeKey, home, state, { launch, byHome, nowIso });
+      launched = tryLaunch(homeKey, home, state, { launch, byHome, nowIso, launchHome });
     }
     if (deafMs !== null && live) state.deaf = { sid: live.session_id, at: new Date(deafMs).toISOString() };
     else if (hearing) state.deaf = null;
@@ -531,10 +556,15 @@ function tickHome(home, { roster, byHome, relay, launch, nowIso }) {
   // event never double-fires. The healthy path needs no bound at all — a
   // successful launch's registration exists before the verb returns, so the
   // next tick sees the live row and stops.
-  if (!launched && !live && factsByDir.has(homeKey) && downRetryDue(state)) {
-    launched = tryLaunch(homeKey, home, state, { launch, byHome, nowIso });
-    if (launched && state.lastLaunch && state.lastLaunch.code !== 0) {
-      warn(`home ${homeKey}: the down-renewal launch was refused (${state.lastLaunch.typed || "exit " + state.lastLaunch.code}); it retries at most once per ${DOWN_RETRY_MINS} min`);
+  if (!launched && !live && !liveAnywhere && factsByDir.has(homeKey) && downRetryDue(state)) {
+    launched = tryLaunch(homeKey, home, state, { launch, byHome, nowIso, launchHome });
+    if (launched && state.lastLaunch) {
+      const why = state.lastLaunch.typed || `exit ${state.lastLaunch.code}`;
+      const line = state.lastLaunch.code === 0
+        ? `[${labelOf(home, factsByDir)}] the coordinator was down; the watcher started a fresh one`
+        : `[${labelOf(home, factsByDir)}] the watcher could not start a coordinator (${why}); next try in ${downWaitMins(state)} min; \`a stop\` keeps it down`;
+      if (state.lastLaunch.code !== 0) warn(`home ${homeKey}: the down-renewal launch was refused (${why}); it retries in ${downWaitMins(state)} min`);
+      if (relay && !deliver(relay, line + "\n")) state.relayFails += 1;
     }
   }
 
@@ -604,6 +634,8 @@ function tick(deps = {}) {
   const roster = require("../lib/roster").build({ all: true });
   const byHome = coordinatorRowsByHome();
   const relay = relayCommand();
+  const launchHome = launchHomeOf(roster, byHome);
+  const liveAnywhere = (roster.sessions || []).some((s) => s.agent === "coordinator");
   // The month's spend ledger, machine-wide: one refresh per tick beside the
   // roster build, gated on a configured cap (the pavPort shape — an
   // unconfigured optional fact costs nothing, not even the walk). A throw is
@@ -629,7 +661,7 @@ function tick(deps = {}) {
     // before every later home's beat, and launchd would relaunch into the
     // same throw each interval.
     try {
-      tickHome(home, { roster, byHome, relay, launch, nowIso: new Date().toISOString() });
+      tickHome(home, { roster, byHome, relay, launch, nowIso: new Date().toISOString(), launchHome, liveAnywhere });
     } catch (err) {
       warn(`home ${home} skipped: ${err && err.message ? err.message : String(err)}`);
     }

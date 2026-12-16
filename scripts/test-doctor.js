@@ -566,6 +566,47 @@ function seedCoordinatorHome(sc, taskDir) {
   if (r.status !== 0) throw new Error("coordinator seed failed: " + r.stderr);
 }
 
+/** A coordinator registration bound to `taskDir` that reads live: the test process's own pid under the skipped identity check. */
+function seedLiveCoordinator(sc, sid, terminal, taskDir) {
+  const code = [
+    `const db = require(${JSON.stringify(path.join(REPO, "scripts/lib/db"))});`,
+    `const session = require(${JSON.stringify(path.join(REPO, "scripts/lib/session"))});`,
+    `db.open({ create: true });`,
+    `session.register({ origin: "cli", initiator: "user", agent: "coordinator", session_id: ${JSON.stringify(sid)}, terminal_id: ${JSON.stringify(terminal)},`,
+    `  cwd: "/tmp", task_dir: ${JSON.stringify(taskDir)}, repo_key: "github.com/acme/live", pid: ${process.pid}, pid_at: new Date().toISOString(),`,
+    `  session_dir: ${JSON.stringify(path.join(sc.base, "sessions", terminal))} });`,
+  ].join("\n");
+  const r = spawnSync(process.execPath, ["-e", code], { encoding: "utf8", env: sc.env, timeout: HANG_GUARD_MS });
+  if (r.status !== 0) throw new Error("live coordinator seed failed: " + r.stderr);
+}
+
+// DC1: two live coordinators are one action row naming both; one is no row.
+try {
+  const sc = scenario();
+  seedLiveCoordinator(sc, "cccc0002-0000-4000-8000-000000000002", "dc1", path.join(sc.tasks, "github.com/acme/live", "001-home"));
+  const one = runA(sc, ["doctor"]);
+  check(one.status === 0 && !one.stdout.includes("coordinator"), `DC1: one live coordinator is no row (exit ${one.status}, ${JSON.stringify(one.stdout)})`);
+  seedLiveCoordinator(sc, "cccc0003-0000-4000-8000-000000000003", "dc2", path.join(sc.tasks, "github.com/acme/live", "002-other"));
+  const two = runA(sc, ["doctor", "--json"]);
+  const rows = JSON.parse(two.stdout).actions.filter((r) => r.kind === "coordinator_double");
+  check(two.status === 1 && rows.length === 1 && rows[0].text.includes("cccc0002") && rows[0].text.includes("cccc0003") && rows[0].remedy.startsWith("/exit the newer one"),
+    `DC1: two live coordinators are one coordinator_double row naming both (exit ${two.status}, ${JSON.stringify(rows)})`);
+} catch (e) { fail_("DC1: " + spawnErr(e, "cli")); }
+
+// DC2: a held coordinator is one action row naming the lift; no hold, no row.
+try {
+  const sc = scenario();
+  const holdFile = path.join(sc.base, "coordinator.held");
+  sc.env.AGENTS_COORDINATOR_HOLD = holdFile;
+  const none = runA(sc, ["doctor"]);
+  check(none.status === 0 && !none.stdout.includes("held"), `DC2: no hold is no row (exit ${none.status}, ${JSON.stringify(none.stdout)})`);
+  fs.writeFileSync(holdFile, "2026-12-10T10:00:00.000Z\n/tasks/github.com/acme/live/001-home\n");
+  const held = runA(sc, ["doctor"]);
+  check(held.status === 1 && held.stdout.split("\n").includes(
+    "action: the coordinator is held down since 2026-12-10 10:00 (a stop); the watcher starts none — a start /tasks/github.com/acme/live/001-home --coordinator"),
+  `DC2: a hold is one action row with the start remedy (exit ${held.status}, ${JSON.stringify(held.stdout)})`);
+} catch (e) { fail_("DC2: " + spawnErr(e, "cli")); }
+
 /** The watcher's installed-plist marker under a scenario home. */
 function plantWatcherPlist(sc) {
   const dir = path.join(sc.home, "Library", "LaunchAgents");

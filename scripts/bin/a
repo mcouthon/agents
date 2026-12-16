@@ -172,9 +172,9 @@ function repeatedFlag(argv, flag) {
   return out;
 }
 
-const NO_SUBCMD_GROUPS = new Set(["policy", "launch", "next", "land", "doctor", "export", "ls", "lands", "start", "resume", "restart", "decide", "check"]);
+const NO_SUBCMD_GROUPS = new Set(["policy", "launch", "next", "land", "doctor", "export", "ls", "lands", "start", "resume", "restart", "stop", "decide", "check"]);
 
-// The three session verbs parse their own arguments and return { exitCode, json, text }.
+// The four session verbs parse their own arguments and return { exitCode, json, text }.
 function runSessionVerb(verb, rest) {
   const startLib = require("../lib/start");
   let result;
@@ -216,7 +216,7 @@ function main() {
     process.exit(0);
   }
 
-  if (group === "start" || group === "resume" || group === "restart") runSessionVerb(group, argv.slice(1));
+  if (group === "start" || group === "resume" || group === "restart" || group === "stop") runSessionVerb(group, argv.slice(1));
 
   // Short flags become long names before the generic parser sees them.
   const shorts = shortsFor(`${group} ${cmd}`.trim());
@@ -965,6 +965,21 @@ function main() {
             } catch {}
           }
         }
+        // The roster runs one coordinator; the hook line that says so is silent while hooks are off.
+        try {
+          const live = startLib.liveCoordinators();
+          if (live.length > 1) {
+            const pane = live[0].zmxName ? ` (zmx attach ${live[0].zmxName})` : "";
+            action("coordinator_double", `${live.length} coordinators are live: ${live.map((d) => String(d.reg.session_id).slice(0, 8)).join(", ")}`, `/exit the newer one${pane}`);
+          }
+        } catch (liveErr) {
+          action("scan", `cannot read the live coordinators: ${liveErr.message}`, "fix the path or report the engine error");
+        }
+        const holdFact = require("../lib/hold").held();
+        if (holdFact) {
+          action("coordinator_held", `the coordinator is held down since ${String(holdFact.since || "an unknown time").slice(0, 16).replace("T", " ")} (a stop); the watcher starts none`,
+            `a start ${holdFact.home || "<home>"} --coordinator`);
+        }
         // D51: the kill switch is an action row, not a banner.
         const hooksOff = _adapter.hooksDisabled();
         if (hooksOff) action("hooks_off", `hooks are off (${_adapter.hooksDisabledPath()})`, "a doctor hooks on");
@@ -1152,6 +1167,9 @@ const COMMANDS = [
       "<path> exists but is not a worktree of this repo",
       "Manifest overlap with live tasks: <names>",
       "pick one of --conductor, --courier or --coordinator",
+      "Coordinator session <id8> (pane <name>) on <task> is already live; the roster runs one coordinator",
+      "a stop needs a task or a session",
+      "Session <id8> is a <Agent> session; a stop ends a coordinator session only",
       "--worktree and --here exclude each other",
       "zmx is not available (zmx list failed); a start --json needs zmx, or run a start without --json to run the agent in this terminal",
       "zmx list is slow (timed out twice); the machine may be loaded — retry a start in a moment",
@@ -1229,6 +1247,27 @@ const COMMANDS = [
       "Task <name> already has a live <agent>; resume it with: a resume <id> (or a resume <name> from inside the repo)",
       "Checkout <path> has a live <agent> on <task>; pass --worktree to use a worktree or --here to share the checkout",
     ] },
+  { g: "stop", c: null, d: "End the coordinator and keep it down: the seat is ended the way a restart ends one (the same turn, prompt, helper-view and draft refusals fire first, the live one is asked to flush its working context to the task records, then /exit, a zmx kill — forced after the plain one), nothing replaces it, and the hold is set so the away watcher starts none and replaces no deaf one; an already-ended coordinator only gets the hold. When the end fails after the guards passed (a failed send or kill), the hold stays and the failure reads \"held; the end failed: <reason>; run a stop again\" (exit 1 or 2, error code kept, held: true in --json); a stop again finishes the end. The hold survives a reboot (~/.agents/coordinator.held) and `a start <home> --coordinator` lifts it, as does `a restart`. Coordinator-only; the owner's by convention (no agent template names a stop or the lift), not enforced: an agent with shell file writes can still change the hold file.",
+    f: [["<task|session>", false, "", "task, session id, id prefix (8+ characters) or terminal id of the Coordinator session"], ["--json", false, "", "print { stopped, session_id, task_dir, held, since }"]],
+    ex: "a stop 002 --json", noGlobal: true,
+    env: ["AGENTS_RESTART_EXIT_TIMEOUT_MS=<ms>  override the 10 s clean-exit budget before the zmx kill",
+      "AGENTS_RESTART_FLUSH_TIMEOUT_MS=<ms>  override the 120 s hand-off flush budget before the end",
+      "AGENTS_RESTART_KILL_GRACE_MS=<ms>  override the 5 s grace polled after each zmx kill"],
+    fails: [
+      "a stop needs a task or a session",
+      "No session for <input>",
+      "Session <id> runs outside zmx (pid <pid>); switch to its terminal",
+      "Session <id8> is a <Agent> session; a stop ends a coordinator session only",
+      "Session <id8> is mid-turn (the newest turn evidence is newer than the last turn end in its transcript)",
+      "Session <id8>'s pane <name> holds an open permission prompt",
+      "Session <id8>'s pane <name> shows helper <name>'s view, not the main conversation; /exit would go to the helper",
+      "Session <id8>'s pane <name> shows no input box line; a stop cannot prove the input is empty",
+      "Session <id8>'s pane <name> holds an unsent draft (last input line: <line>)",
+      "zmx history failed for <name>: <why>",
+      "zmx send failed for <name>: <why>",
+      "Session <id8> did not end within <n>s and its pane <name> ignored /exit, a zmx kill and a forced kill (zmx kill <name> --force failed: <why>)",
+      "Session <id8> did not end within <n>s and its pane <name> still shows live after /exit, a zmx kill and a forced kill",
+    ] },
   { g: "tasks", c: "root", d: "Resolve the tasks root for a repo.",
     f: [["--repo", false, "<path>", "path inside the repo (default: cwd)"]],
     ex: "a tasks root --repo ." },
@@ -1300,6 +1339,9 @@ const COMMANDS = [
       "hook stub <name>: missing in the hooks directory — ./install.sh",
       "hook stub <name>: differs from hooks/ — ./install.sh",
       "hooks are off (<path>) — a doctor hooks on",
+      "<n> coordinators are live: <id8>, <id8> — /exit the newer one (zmx attach <pane>)",
+      "cannot read the live coordinators: <why> — fix the path or report the engine error",
+      "the coordinator is held down since <time> (a stop); the watcher starts none — a start <home> --coordinator",
       "monthly spend $<usd> of $<cap> (<pct>%) — <the cap trips in ~<N>d at this pace | past the warn threshold | over the cap> — curb the spend or raise spend.cap_usd in ~/.agents/config.json",
     ] },
   { g: "session", c: "register", d: "Register a session.",
@@ -1359,9 +1401,9 @@ const COMMANDS = [
     ex: 'a decide --task-dir 001 --phase-id 1 --choice approve --quote "go"' },
 ];
 
-// The twelve verbs. `a --help` shows the two a person types (human: true); `a --help --all` shows
-// all of them, then one `retiring:` line built from RETIRING. Rows are [verb, alias, text, human];
-// decide, land, check and restart are agent- and PAV-facing and keep no alias.
+// The thirteen verbs. `a --help` shows the two a person types (human: true); `a --help --all` shows
+// all thirteen, then one `retiring:` line built from RETIRING. Rows are [verb, alias, text, human];
+// decide, land, check, restart and stop are agent- and PAV-facing and keep no alias.
 const VERB_LINES = [
   ["start", "s", "Open a Conductor, Courier or Coordinator session on a task", true],
   ["doctor", "d", "Check the install and the hooks", true],
@@ -1370,6 +1412,7 @@ const VERB_LINES = [
   ["next", "n", "Say what to do next on a task", false],
   ["resume", "r", "Reopen an ended session, or attach when it is live", false],
   ["restart", null, "Replace a coordinator session with a fresh one", false],
+  ["stop", null, "End the coordinator and keep it down until a start --coordinator", false],
   ["task", "t", "new | close | read | check | add-phases | set | note | worktree", false],
   ["decide", null, "Record the owner's answer on a phase", false],
   ["land", null, "Land the task's branch on base", false],
@@ -1404,7 +1447,7 @@ const SHORT_FLAGS = {
 };
 
 function shortsFor(key) {
-  if (key === "start" || key === "resume" || key === "restart") return require("../lib/start").FLAG_SPECS[key].short;
+  if (key === "start" || key === "resume" || key === "restart" || key === "stop") return require("../lib/start").FLAG_SPECS[key].short;
   if (Object.hasOwn(SHORT_FLAGS, key)) return { ...GLOBAL_SHORTS, ...SHORT_FLAGS[key] };
   return null;
 }
