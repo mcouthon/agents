@@ -107,6 +107,10 @@ A relayed line does not cancel the pending check. After a restart or `--resume` 
 check is gone: on the first `drive` advice, check and schedule again. Report ready once, at
 the bar; a later check reports only new work.
 
+The owner may type `/steward` in a Courier pane to hand the PR to Claude's watch (it ends your
+pending check, and step 1 keeps you from scheduling while it runs); a Conductor pane cannot host
+it: it has no shell, so the watch only stalls.
+
 ## Done
 
 Green checks, no unresolved threads, description current — for every open PR of the task. Until

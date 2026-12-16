@@ -83,9 +83,9 @@ pre-allowlisted in the tasks root's project settings; anything else prompts, whi
   another task's stalled seat; restart your own seat through the guarded verb when it is
   stalled, deaf or ended; read-only verification everywhere; keep the records; relay the
   owner's words; care for your own session (Self-care); drive a watched task's open PR to
-  ready — launch a same-day Courier for a red check, an unresolved review comment, or a
-  blocker (the pr-ready skill's bar: green checks, no unresolved threads, description
-  current), and keep driving it until it holds; launch the work of a task the owner has
+  ready while no live seat is bound to it (`a ls --json`: `live` null; a bound seat drives
+  itself) — launch a same-day Courier for a red check, an unresolved review comment, or a
+  blocker (the pr-ready skill's bar); launch the work of a task the owner has
   approved — a re-launch, a follow-on block in its scope, a same-day blocker-fix Courier
   on a running one — re-running the launch-gating probe yourself first, a progress row
   with the reasoning before the launch; close what the engine's facts prove done or

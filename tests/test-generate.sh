@@ -2113,6 +2113,20 @@ t107_check agents/builder.md 'may run its `gh` commands' 1
 [[ "$t107_ok" == true ]] && pass "PR wait loop: Wait section, guard, seat pointers, Builder gh allowance" \
   || fail "PR wait loop wiring drifted (see above)"
 
+# Test 108: one driver per PR: the Coordinator drives only while no live seat is bound,
+# and pr-ready says where the owner may type /steward. Each phrase sits in one file.
+t108_ok=true
+t108_check() { # file phrase expected-count
+  local n; n=$(grep -cF -- "$2" "$SCRIPT_DIR/generated/claude/$1")
+  [[ "$n" -eq "$3" ]] || { t108_ok=false; echo "  Test 108: $1 holds '$2' $n times, expected $3"; }
+}
+t108_check agents/coordinator.md 'while no live seat is bound' 1
+t108_check agents/coordinator.md 'keep driving it until it holds' 0
+t108_check skills/pr-ready/SKILL.md 'Courier pane' 1
+t108_check skills/pr-ready/SKILL.md 'Conductor pane' 1
+[[ "$t108_ok" == true ]] && pass "One driver per PR: Coordinator drives only with no live seat; /steward belongs in a Courier pane" \
+  || fail "One driver per PR wiring drifted (see above)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then

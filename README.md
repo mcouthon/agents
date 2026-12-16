@@ -90,7 +90,8 @@ PR-description skill's conventions come first), failing checks fixed, every revi
 answered and its thread resolved; done means green checks and no unresolved threads. The
 seat checks the PR on its own schedule (short waits while checks run, hourly when waiting
 on people) until it merges or closes, or after a quiet day. The
-Coordinator drives watched tasks' PRs there with same-day Couriers. Test volume follows
+Coordinator launches a same-day Courier for a watched task's PR only when no live seat is
+bound to the task; the owner can hand a PR to Claude's /steward watch from a Courier pane. Test volume follows
 one doctrine everywhere: the regression test for what execution or a finding exposed,
 forward tests only for behaviors the plan or request names — the testing skill's How Many
 Tests section.

@@ -182,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The Coordinator drives a PR only when no seat is on its task.** A task with a live Conductor or Courier drives its own PR on its loop, so the Coordinator's same-day Courier starts only when none is bound. The wait loop also says where the owner may type `/steward`: in a Courier pane, where the seat stands aside while the watch runs, and not in a Conductor pane, which has no shell, so the watch only stalls.
 - **After a PR opens, the Conductor and the Courier check it by themselves.** Short waits while checks run, an hour while it waits on people, fixes and answers on every check, until the PR merges or closes or a quiet day passes (24 checks in a row with nothing to do). A seat never schedules while the owner's `/steward` watch is running, and schedules again after a restart. The Conductor's check dispatches the Builder instead of the Reviewer, and the Builder may run the `gh` PR commands (never commit or push).
 - **The coordinator no longer runs `a check`, and its `mv` is rooted at the tasks root.** A mid-build test result comes from a Reviewer the coordinator dispatches (which runs `a check --no-record` in its own seat), and the records idiom writes `mv` with an absolute task dir. The narrowed allowlist (`Bash(mv <tasks root>/:*)`, no `Bash(a check:*)`) shrinks the coordinator's routes to `a stop`'s hold file without closing them: the hold is the owner's by convention, and an agent with shell file writes can still change it.
 
