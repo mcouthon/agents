@@ -7,6 +7,7 @@
 # Exits 1 when a suite or check fails, a named suite is missing, or a guard stub was called.
 # A failing suite's output is printed in full (the last 256 KiB; every log with CHECK_VERBOSE=1); the temp dir is removed on exit.
 # Each suite runs under its own temp root (HOME, guard stubs, repo-policies fixture); suites run in a bounded pool, longest recorded first; CHECK_JOBS lowers the pool only.
+# The load-sensitive suites (the ones gated on AGENTS_TEST_TIMING) run one at a time after the pool and the extras have drained, so their CPU/wall bars never share the machine with the rest of the battery.
 # Two wait-shaped suites (engine-wait, pane-send) no-op behind the AGENTS_TEST_TIMING gate — without it they launch, print their gate notice, and pass in under a second; AGENTS_TEST_TIMING=1 zsh scripts/check.sh runs every check (the full-coverage battery).
 # The extras run while the pool drains — they share nothing with the suites (own root under $T/extras, own HOMEs) — and a signal during the extras kills the pool too.
 # A suite that goes silent for three minutes — or outlives a ten-minute outer ceiling — is killed and fails the battery with its name and captured output; a slow suite is never killed.
@@ -16,6 +17,7 @@ M=$(git rev-parse --path-format=absolute --git-common-dir) || exit 2; M=${M:h}
 T=$(mktemp -d "${TMPDIR:-/tmp}/agents-check.XXXXXX") || exit 2
 trap 'rm -rf "$T"' EXIT
 F=0; X=0; typeset -U L; L=()
+TIMED=(test-lib-derive test-lib-ls-timing test-lib-roster test-engine-wait test-pane-send)
 
 for a in ${@:-full}; do
   case $a in
@@ -26,6 +28,9 @@ for a in ${@:-full}; do
     *) if [[ -f scripts/test-lib-$a.js ]]; then L+=(scripts/test-lib-$a.js); elif [[ -f scripts/test-$a.js ]]; then L+=(scripts/test-$a.js); else print "suite $a missing (no scripts/test-lib-$a.js or scripts/test-$a.js)"; F=1; fi ;;
   esac
 done
+
+P=(); S=()
+for f in $L; do if (( ${TIMED[(Ie)${f:t:r}]} )); then S+=($f); else P+=($f); fi; done
 
 # Set up a per-suite temp root: HOME/.claude, XDG, guard stubs, repo-policies fixture.
 mkroot() {
@@ -41,8 +46,8 @@ mkroot() {
 }
 
 # Suites: a bounded pool, longest recorded first (scripts/check-suites.js), drained in the background.
-if (( ${#L} > 0 )); then
-  node scripts/check-suites.js "$T" $L &
+if (( ${#P} > 0 )); then
+  node scripts/check-suites.js "$T" $P &
   D=$!
   trap 'kill -TERM $D 2>/dev/null; wait $D; exit 130' TERM INT HUP
 fi
@@ -66,11 +71,17 @@ if (( X )); then
   rx surface-guard node scripts/surface-guard.js
 fi
 
-# The pool's exit folds into the battery once the extras are done.
-if (( ${#L} > 0 )); then
+# The pool's exit folds into the battery once the extras are done, then the timed suites run alone.
+if (( ${#P} > 0 )); then
   wait $D; c=$?; (( c )) && F=1
-  trap - TERM INT HUP
 fi
+for f in $S; do
+  node scripts/check-suites.js "$T" $f &
+  D=$!
+  trap 'kill -TERM $D 2>/dev/null; wait $D; exit 130' TERM INT HUP
+  wait $D; c=$?; (( c )) && F=1
+done
+trap - TERM INT HUP
 
 # Sum guard hits across all per-suite logs (and the extras log).
 H=0

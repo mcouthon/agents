@@ -176,6 +176,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pushing fixes to an already-open PR is procedural and only landing new work stays the
   owner's word.
 
+### Fixed
+
+- **The full check no longer fails a timing bar because of its own load.** `scripts/check.sh` now runs the suites gated on `AGENTS_TEST_TIMING` (`lib-derive`, `lib-ls-timing`, `lib-roster`, `engine-wait`, `pane-send`) one at a time after the parallel batch and the extras have finished, so `lib-ls-timing`'s 300 ms median-CPU bar is measured on a quiet machine. The bar is unchanged.
+
 ### Changed
 
 - **The coordinator no longer runs `a check`, and its `mv` is rooted at the tasks root.** A mid-build test result comes from a Reviewer the coordinator dispatches (which runs `a check --no-record` in its own seat), and the records idiom writes `mv` with an absolute task dir. The narrowed allowlist (`Bash(mv <tasks root>/:*)`, no `Bash(a check:*)`) shrinks the coordinator's routes to `a stop`'s hold file without closing them: the hold is the owner's by convention, and an agent with shell file writes can still change it.
