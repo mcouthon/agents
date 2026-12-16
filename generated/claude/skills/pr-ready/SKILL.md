@@ -10,8 +10,8 @@ A PR is not done when it opens. It is done when its checks are green and every
 review thread is resolved — you drive it there before anyone hears "ready".
 
 Run each step with your own tools. A seat without the shell dispatches instead:
-the review seat runs the gh commands, the builder seat fixes, pushes go through
-the engine's `land` — the caller's dispatch pattern names the seats.
+the builder seat runs the gh commands and fixes, pushes go through the engine's
+`land` — the caller's dispatch pattern names the seats.
 
 ## Description
 
@@ -47,8 +47,7 @@ Set it with `gh pr edit <number> --body-file -`, stdin as at creation.
 ## Checks
 
 `gh pr checks`. A failing check is yours to fix: find the failure, fix it, push,
-re-check. Where the setup provides a PR-watch skill, it can hold the wait; otherwise
-poll calmly and report at the end, not every spin. After 5 failed fix attempts on one
+re-check. Wait as below. After 5 failed fix attempts on one
 check, report what remains and stop.
 
 ## Review comments
@@ -83,6 +82,28 @@ to the bar on its own: its checks, its threads, its description written from its
 its top PR; a lower PR merged alone makes GitHub rebase the ones above, and the next `land` takes them as
 they are. Without a stack, a PR based on another PR's branch may show no CI until it is retargeted, and
 `land` restacks.
+
+## Wait
+
+Wait on a schedule, never by polling inside a turn. When `prime` says `drive`:
+
+1. Run one check (Checks, Review comments, Description). A relayed line that wakes you
+   runs exactly this one check, nothing more.
+2. Then `CronList`. A task listed as `/steward --tend` means the owner's watch drives:
+   schedule nothing (your own `ScheduleWakeup` would silently end it); so does a pending
+   check of yours. Otherwise `ScheduleWakeup` the next, its prompt carrying the PR url(s)
+   and "quiet checks so far: <k>".
+3. Delay, by what `gh pr checks` shows: any check pending, about 3 minutes; all checks green
+   or none required, 55 minutes (60 or more cools the cache). Never schedule to wait for the
+   owner's own input (approvals, answers, merging a stack).
+4. A check that found work (red check, new thread, stale description, a fix landed) sets
+   k to 0; any other check makes it k+1.
+5. When `prime` says `close` (every PR merged or closed) or k reaches 24, end the loop
+   with `ScheduleWakeup {"stop": true}` and say so in the report.
+
+A relayed line does not cancel the pending check. After a restart or `--resume` the pending
+check is gone: on the first `drive` advice, check and schedule again. Report ready once, at
+the bar; a later check reports only new work.
 
 ## Done
 

@@ -127,7 +127,7 @@ When the question deserves a harder pass — an architecture fork with heavy tra
    contract, from the work you just did — and pass it as `body`; the PR opens with it,
    titled from the branch's first commit subject.
 
-8. **Drive the PR to ready** (pr lands): run the pr-ready skill — the PR's description follows the skill's contract, every failing check is fixed and pushed until green (5 attempts on one check, then report what remains), every review comment is answered and its thread resolved. The task is not ready — and you do not report done — while a check is red, a thread is open or the description is stale; comments that arrive later restart this step.
+8. **Drive the PR to ready** (pr lands): run the pr-ready skill, and its Wait schedule until the PR merges or closes or the loop stops. The task is not ready — and you do not report done — while a check is red, a thread is open or the description is stale.
 
 9. **Report**: Use the ## Final report section at the end of this file.
 

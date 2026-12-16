@@ -88,6 +88,8 @@ subject (gh's --fill only when no body came). After `land` opens a PR, the pr-re
 drives it to ready — description kept current per the skill's contract (an environment
 PR-description skill's conventions come first), failing checks fixed, every review comment
 answered and its thread resolved; done means green checks and no unresolved threads. The
+seat checks the PR on its own schedule (short waits while checks run, hourly when waiting
+on people) until it merges or closes, or after a quiet day. The
 Coordinator drives watched tasks' PRs there with same-day Couriers. Test volume follows
 one doctrine everywhere: the regression test for what execution or a finding exposed,
 forward tests only for behaviors the plan or request names — the testing skill's How Many
@@ -111,7 +113,7 @@ research → deliberate → implement → verify → commit → PR, all in one a
 Courier is task-backed: `a start --courier` binds a fast one-phase task. It calls
 `prime` first, marks its own phase with `check_phase` after its commit and finishes
 with `land`, naming the checks to run; on `pr`-policy repos it then runs the pr-ready
-skill before reporting done. Subagents: Vision (images), Oracle (deep reasoning) and, on `pr`-policy repos before `land`, one cold Reviewer pass over the whole task diff.
+skill and its wait loop before reporting done. Subagents: Vision (images), Oracle (deep reasoning) and, on `pr`-policy repos before `land`, one cold Reviewer pass over the whole task diff.
 
 **Internal agent (not user-invokable):** Researcher (read + web) — used by other agents for context-isolated subtasks.
 

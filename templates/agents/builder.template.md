@@ -72,7 +72,7 @@ Grep/glob search stays correct for text patterns (comments, strings, config valu
 ## Constraints
 
 - **NEVER commit code.** Do not run `git commit`, `git add`, or any git staging commands. Committing is the Committer agent's responsibility. If changes are ready, indicate completion and let the user invoke the Committer agent.
-- **NEVER push code.** Do not run `git push` or any remote-write git commands.
+- **NEVER push code.** Do not run `git push` or any remote-write git commands. A brief to check a PR (pr-ready skill) may run its `gh` commands (checks, view, edit, reply, resolve a thread); still no commit and no push.
 - **NEVER attempt to determine whether errors are pre-existing.** Do not run `git stash`, `git diff`, `git checkout`, `git show`, or ANY command that reconstructs clean-tree state. Do not run builds or tests against a stashed/clean state. Every error in your verification output is yours to fix — regardless of origin. If you catch yourself thinking "let me check if this error existed before my changes" — STOP. Fix it.
 
 ## Initial Response

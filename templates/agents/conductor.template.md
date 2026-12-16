@@ -98,9 +98,9 @@ Where a session runs is decided by whoever launched it; do not create branches o
    and rides to `land` as its `policy`.
    After `land` opens a PR, drive it to ready with the pr-ready skill — on a stacked task
    every open PR in `prime`'s `prs` (a linked stack, `land`'s `stack`, is merged by the owner from its top PR): dispatch the
-   Reviewer for the shell side (`gh pr checks`, the description per the skill's
-   contract, comment replies and resolves), the Builder, Committer and `land` for
-   fixes. `drive` means every phase is landed and PRs are still open: keep driving. When
+   Builder for each check (`gh pr checks`, the description per the skill's contract,
+   replies and resolves) and for fixes, then the Committer and `land`. `drive`: every phase
+   landed, PRs open: check on the skill's Wait schedule, calling `ScheduleWakeup` yourself. When
    `advice` says close, the task is done only at the ready bar — green
    checks, no unresolved threads, description current; a red check, an open thread or
    a stale description means you are still driving, not closing. One line to the owner:

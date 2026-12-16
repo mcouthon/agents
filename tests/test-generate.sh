@@ -2092,6 +2092,27 @@ grep -qF 'the `brief` tool in check mode' "$t106_look" && grep -qF 'mcp__state-m
 [[ "$t106_ok" == true ]] && pass "Brief wiring: precedence, spawn step, Records bullet, seat slice, Lookout check" \
   || fail "Brief wiring drifted (see above)"
 
+# Test 107: the seat drives its PR on its own wait schedule: pr-ready holds the Wait
+# section (the guard, the stop, the restart rule) and no polling advice; the Conductor and
+# the Courier point to it; the Builder may run the gh PR commands. Each phrase sits in one file.
+t107_ok=true
+t107_gen="$SCRIPT_DIR/generated/claude"
+t107_check() { # file phrase expected-count
+  local n; n=$(grep -cF -- "$2" "$t107_gen/$1")
+  [[ "$n" -eq "$3" ]] || { t107_ok=false; echo "  Test 107: $1 holds '$2' $n times, expected $3"; }
+}
+t107_check skills/pr-ready/SKILL.md '## Wait' 1
+t107_check skills/pr-ready/SKILL.md 'ScheduleWakeup {"stop": true}' 1
+t107_check skills/pr-ready/SKILL.md '/steward --tend' 1
+t107_check skills/pr-ready/SKILL.md 'quiet checks so far' 1
+t107_check skills/pr-ready/SKILL.md 'poll calmly' 0
+t107_check agents/conductor.md 'Wait schedule' 1
+t107_check agents/conductor.md 'Reviewer for the shell side' 0
+t107_check agents/courier.md 'Wait schedule' 1
+t107_check agents/builder.md 'may run its `gh` commands' 1
+[[ "$t107_ok" == true ]] && pass "PR wait loop: Wait section, guard, seat pointers, Builder gh allowance" \
+  || fail "PR wait loop wiring drifted (see above)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 if [[ $FAIL -gt 0 ]]; then
