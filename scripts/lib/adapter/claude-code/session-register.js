@@ -38,14 +38,24 @@ function run(payload) {
   const port = config.pav && config.pav.port;
   if (port) session.postToPav(reg, port);
 
-  if (reg.parent_session_id) return common.context(payload, NAME, `Nested session under ${reg.parent_session_id}.`);
-  if (!reg.task_dir || reg.origin === "dispatch") return null;
-  const first = reg.agent === "coordinator"
-    ? "Re-derive from `a ls --json --all` and your records."
-    : "Call `prime` on it first.";
-  const binding = `Bound task: ${reg.task_dir} (${path.basename(reg.task_dir)}). ${first}`;
-  const setup = payload.cwd ? require("../../setup").awareness(payload.cwd) : null;
-  return common.context(payload, NAME, setup ? `${binding}\n${setup}` : binding);
+  let text = null;
+  if (reg.parent_session_id) {
+    text = `Nested session under ${reg.parent_session_id}.`;
+  } else if (reg.task_dir && reg.origin !== "dispatch") {
+    const first = reg.agent === "coordinator"
+      ? "Re-derive from `a ls --json --all` and your records."
+      : "Call `prime` on it first.";
+    const binding = `Bound task: ${reg.task_dir} (${path.basename(reg.task_dir)}). ${first}`;
+    const setup = payload.cwd ? require("../../setup").awareness(payload.cwd) : null;
+    text = setup ? `${binding}\n${setup}` : binding;
+  }
+  // Advisory only: the second coordinator already runs.
+  const [other] = String(reg.agent || "").toLowerCase() === "coordinator" ? session.otherLiveCoordinators(reg.session_id) : [];
+  const double = other
+    ? `Another coordinator is live: ${String(other.session_id).slice(0, 8)} on ${other.task_dir ? path.basename(other.task_dir) : "no task"}. The roster runs one; stop now and /exit.`
+    : null;
+  const lines = [text, double].filter(Boolean);
+  return lines.length ? common.context(payload, NAME, lines.join("\n")) : null;
 }
 
 module.exports = { run: common.wrap(NAME, run) };

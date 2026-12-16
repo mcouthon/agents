@@ -325,6 +325,12 @@ function touch(session_id) {
   return true;
 }
 
+/** The live coordinator registrations other than `exceptSid`'s, by recorded pid; the roster runs one. */
+function otherLiveCoordinators(exceptSid) {
+  return entries().map((e) => e.registration)
+    .filter((r) => r.session_id !== exceptSid && String(r.agent || "").toLowerCase() === "coordinator" && isLive(r));
+}
+
 // Every registration with the dir it is stored in: [{ dir, registration }].
 function entries() {
   const root = sessionsRoot();
@@ -397,6 +403,7 @@ function postToPav(registration, port) {
 }
 
 module.exports = {
+  otherLiveCoordinators,
   register,
   unregister,
   markEnded,

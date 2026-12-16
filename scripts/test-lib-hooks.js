@@ -126,6 +126,31 @@ const contextOf = (r) => (r.output ? r.output.hookSpecificOutput.additionalConte
   }
 }
 
+// SR2b: a second coordinator is told, in its own start, to stop — advisory, the session already runs.
+{
+  process.env.AGENTS_TEST_SKIP_IDENTITY = "1";
+  process.env.CLAUDE_PID = "2147483000"; // the hand-launched sessions below record a pid that is not alive
+  try {
+    const dir = makeTask();
+    const otherSid = bind(dir, { agent: "coordinator" });
+    const otherPath = path.join(session.sessionsRoot(), otherSid, "registration.json");
+    const other = JSON.parse(fs.readFileSync(otherPath, "utf8"));
+    fs.writeFileSync(otherPath, JSON.stringify({ ...other, pid: process.pid, pid_at: new Date().toISOString() }));
+    const handLaunched = (sid, agentType) => exercise("session-register", payloadFor(sid, { hook_event_name: "SessionStart", agent_type: agentType, source: "startup" }, { unbound: true }));
+
+    const second = handLaunched("sr2b-second", "Coordinator");
+    check(contextOf(second) === `Another coordinator is live: ${otherSid.slice(0, 8)} on ${path.basename(dir)}. The roster runs one; stop now and /exit.`,
+      `SR2b: a hand-launched coordinator with no bound task gets the line naming the live one (${contextOf(second)})`);
+    check(handLaunched("sr2b-conductor", "Conductor").output === null, "SR2b: a Conductor's start gets no such line");
+
+    fs.writeFileSync(otherPath, JSON.stringify({ ...other, pid: process.pid, pid_at: new Date().toISOString(), ended_at: new Date().toISOString() }));
+    check(handLaunched("sr2b-alone", "Coordinator").output === null, "SR2b: with the other coordinator ended, a coordinator's start gets no line");
+  } finally {
+    delete process.env.AGENTS_TEST_SKIP_IDENTITY;
+    delete process.env.CLAUDE_PID;
+  }
+}
+
 // SR2: the bound-task line is agent-aware — a coordinator seat carries no prime tool.
 {
   const dir = makeTask();
@@ -135,7 +160,7 @@ const contextOf = (r) => (r.output ? r.output.hookSpecificOutput.additionalConte
   check(reg.agent === "coordinator", "SR2: the registration stores the agent lowercased (the branch key)");
   const ctx = contextOf(r);
   check(ctx === `Bound task: ${dir} (${path.basename(dir)}). Re-derive from \`a ls --json --all\` and your records.`,
-    "SR2: a coordinator seat is told its real first action (byte-exact)");
+    `SR2: a coordinator seat is told its real first action (byte-exact) (${ctx})`);
   check(!ctx.includes("prime"), "SR2: the coordinator's context names prime nowhere (its seat has no such tool)");
 }
 
