@@ -24,6 +24,14 @@ cc:
       Artifact,
       ArtifactComments,
       "mcp__claude_ai_Claude_Docs__*",
+      "mcp__claude_ai_Slack__*",
+      "mcp__claude_ai_Google_Drive__*",
+      "mcp__claude_ai_Google_Docs__*",
+      "mcp__claude_ai_Google_Sheets__*",
+      "mcp__claude_ai_Google_Slides__*",
+      "mcp__claude_ai_Glean__*",
+      "mcp__claude_ai_Google_Calendar__*",
+      "mcp__claude_ai_Granola__*",
     ]
   permissionMode: auto
   model: sonnet
